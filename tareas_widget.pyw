@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v61"
+VERSION = "2026-12-05 v62"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -5517,6 +5517,17 @@ class PlanVentana:
                     total = sum(g["dur"] for g in filas if not g.get("pausa")
                                 and g["it"]["key"] == k)
                     hecho_min[k] = total * int(f["it"]["obj"].get("avance") or 0) / 100
+        # vencida: parte de la barra ya quedó atrás de ahora y no está hecha (⚠ y rayado)
+        n_v = datetime.now()
+        ahora_v = n_v.hour * 60 + n_v.minute
+        resto_v = dict(hecho_min)
+        for f in filas:
+            if f.get("pausa") or f["it"]["obj"].get("hecha"):
+                continue
+            k = f["it"]["key"]
+            listo_v = min(f["dur"], resto_v.get(k, 0))
+            resto_v[k] = resto_v.get(k, 0) - listo_v
+            f["vencida"] = min(f["fin"], ahora_v) - (f["ini"] + listo_v) > 0.5
         fila_h, y0 = 30, 34
         # encabezados
         x = x_tabla
@@ -5625,7 +5636,8 @@ class PlanVentana:
                     str(x.get("urg") or 2), str(f["valor"]),
                     fmt_horas(f["dur"]) + (" ↦" if f.get("elastica") else ""),
                     "LIBRE" if x.get("libre") else "fija",
-                    ("⚠" if f.get("corrida") else "") + f"{hhmm(f['ini'])}–{hhmm(f['fin'])}"]
+                    ("⚠" if f.get("corrida") or f.get("vencida") else "")
+                    + f"{hhmm(f['ini'])}–{hhmm(f['fin'])}"]
             xx = x_tabla
             for (nombre, w), v in zip(cols, vals):
                 if nombre == "Tarea":
@@ -5643,8 +5655,10 @@ class PlanVentana:
                     colt = "#7CF29A"   # duración ajustada (libre)
                 if nombre == "Horario" and f.get("tarde"):
                     colt = ROJO
-                elif nombre == "Horario" and f.get("corrida"):
+                elif nombre == "Horario" and (f.get("corrida") or f.get("vencida")):
                     colt = NARANJA
+                if nombre == "Tarea" and f.get("vencida"):
+                    colt = NARANJA   # le falta y ya tendría que estar
                 c.create_text(xx + 3, yc, anchor="w", text=v, fill=colt,
                               font=(FUENTE, 9, "bold") if nombre in ("Sigla", "Valor") else
                               (FUENTE, 7, "bold") if nombre == "F/L" else fuente)
@@ -5835,6 +5849,12 @@ class PlanVentana:
                    "antes de un hito), que no se corta." if x.get("corta") else
                    "porque espera a que termine lo de antes. Para que empiece en punto: doble "
                    "clic → tildá «Empezar en punto».")))
+            return
+        if f.get("vencida") and not f.get("corrida"):
+            self.pie.configure(fg=NARANJA, text=(
+                f"⚠ {x.get('sigla')}: ya tendría que haber empezado (o terminado) y no está "
+                "tildada. Tildala si la hiciste, poné cuánto avanzaste (clic derecho → Avance) "
+                "o tocá «⟳ Reorganizar desde ahora»."))
             return
         if f.get("corrida") and f.get("pasa_de"):
             nom_h, ini_h = f["pasa_de"]
