@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v64"
+VERSION = "2026-12-05 v65"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -3938,7 +3938,9 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
     def pausas_fijas_vencidas():
         # la pausa empieza a su hora, o cuando termina la tarea que estaba en curso
         while fijas and hora_min(fijas[0]) <= cursor:
-            poner_pausa(fijas.pop(0), cursor)
+            p_ = fijas.pop(0)
+            # una tarea espontánea es algo que ya pasó: queda a su hora, no se corre
+            poner_pausa(p_, hora_min(p_) if p_.get("clase") == "espontanea" else cursor)
 
     rango = {k: n for n, k in enumerate(orden or [])}   # orden puesto a mano (arrastrando)
     n_tarea = 0
@@ -3952,7 +3954,8 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
                 i["obj"].get("hecha") for i in pendientes):
             while fijas and hora_min(fijas[0]) < piso:   # lo que ya pasó, a su hora
                 p_ = fijas.pop(0)
-                poner_pausa(p_, max(cursor, hora_min(p_)))
+                poner_pausa(p_, hora_min(p_) if p_.get("clase") == "espontanea"
+                            else max(cursor, hora_min(p_)))
             if cursor < piso:
                 cursor_antes, cursor = cursor, piso
         for b in [b for b in bloques if b.get("esperaba") and not espera(b)]:
@@ -4132,6 +4135,13 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
                     pa["n_parte"] = n + 1
                 fila["n_parte"] = len(partes) + 1
                 prox = None   # lo que queda ya entra antes del próximo corte
+        if fijas and fijas[0].get("corta"):
+            # el trabajo entra antes de una pausa "en punto" y solo se pasan los imprevistos:
+            # se achican, así la pausa empieza a su hora
+            h_c = hora_min(fijas[0])
+            if fila["fin_tarea"] <= h_c + 0.5 < fila["fin"]:
+                fila["imprev"] = max(0, h_c - fila["fin_tarea"])
+                fila["fin"] = max(fila["fin_tarea"], h_c)
         if prox and fila["fin"] > prox["B0"] + 0.5 and ini_setup < prox["fin"]:
             meter_bloque(prox)   # no entra antes del hito: primero el hito y lo suyo
             continue
@@ -4150,7 +4160,8 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
             meter_bloque()
         else:
             p = fijas.pop(0)
-            poner_pausa(p, max(cursor, hora_min(p)))
+            poner_pausa(p, hora_min(p) if p.get("clase") == "espontanea"
+                        else max(cursor, hora_min(p)))
     for lst in tras.values():  # "después de" una tarea que ya no está en el plan
         for p in lst:
             poner_pausa(p, cursor)
@@ -4167,7 +4178,7 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
     for f in filas:   # pausas con hora que quedaron más tarde: aviso ⚠
         o_ = f["it"]["obj"]
         if f.get("pausa") and not f.get("libre") and not f.get("hito") and not f.get("bloque") \
-                and not f.get("sigue") and o_.get("hora") and not o_.get("despues"):
+                and not f.get("sigue") and o_.get("hora") and o_.get("clase") != "espontanea" and not o_.get("despues"):
             hp = hora_min(o_)
             if hp is not None and f["ini"] > hp + 0.5:
                 f["corrida"] = f["ini"] - hp
@@ -4859,6 +4870,14 @@ class PlanVentana:
         self.guardar()
 
     def desde_ahora(self):
+        if any(i["obj"].get("hecha") or int(i["obj"].get("avance") or 0) > 0
+               for i in self.items()):
+            # el día ya empezó (hay cosas hechas): no se corre todo, se reorganiza lo que falta
+            self.reorganizar()
+            self.pie.configure(fg=NARANJA, text=(
+                "Como ya hay tareas hechas, en vez de mover el arranque se reorganizó lo que "
+                "falta desde ahora (lo hecho queda en su lugar)."))
+            return
         n = datetime.now()
         m = (n.hour * 60 + n.minute + 4) // 5 * 5
         e = self.entradas["inicio"]
@@ -5232,6 +5251,11 @@ class PlanVentana:
                 return
             p["texto"] = e_n.get().strip() or nom
             p["dur"] = dur
+            if espo and nueva and v_cuando.get() == "hora":
+                mf = hora_a_min(v_fin.get())
+                n_ = datetime.now()
+                if mf is not None and mf <= n_.hour * 60 + n_.minute + 2:
+                    p["hecha"] = True   # se anota al terminarla: ya está hecha
             if v_corta.get():
                 p["corta"] = True
             else:
@@ -5450,7 +5474,8 @@ class PlanVentana:
             if f.get("pausa"):  # tiempo muerto: ficha gris (traslado: rojito)
                 ct, cb, _, cf = colores_pausa(x)
                 c.create_rectangle(x1, y1, x2, y2, outline=cb, fill=cf, width=2, dash=(2, 3))
-                c.create_text((x1 + x2) / 2, (y1 + y2) / 2 - 6, text=x.get("texto", "Pausa"),
+                c.create_text((x1 + x2) / 2, (y1 + y2) / 2 - 6,
+                              text=("✔ " if x.get("hecha") else "") + x.get("texto", "Pausa"),
                               fill=ct, font=(FUENTE, 11, "italic"))
                 c.create_text((x1 + x2) / 2, y2 - 10, fill=NARANJA if f.get("corrida") else GRIS,
                               font=(FUENTE, 7),
@@ -5597,8 +5622,8 @@ class PlanVentana:
             if f.get("pausa"):  # tiempo muerto en gris (traslado: rojito, libre: punteado)
                 ct, cb, cr, _ = colores_pausa(x)
                 c.create_text(colx["Tarea"] + 3, yc, anchor="w", fill=ct,
-                              text=x.get("texto", "Pausa") + (f" ({f['n_parte']}/{f['partes']})"
-                                                              if f.get("partes") else ""),
+                              text=("✔ " if x.get("hecha") else "") + x.get("texto", "Pausa")
+                              + (f" ({f['n_parte']}/{f['partes']})" if f.get("partes") else ""),
                               font=(FUENTE, 9, "italic"))
                 c.create_text(colx["Dur."] + 3, yc, anchor="w", fill=ct,
                               text=fmt_horas(f["dur"]), font=(FUENTE, 9))
@@ -6046,6 +6071,10 @@ class PlanVentana:
             nom = {"traslado": "traslado", "espontanea": "tarea espontánea"}.get(
                 x.get("clase"), "pausa")
             m.add_command(label=f"Editar {nom}…", command=lambda: self.editar_pausa(x))
+            if x.get("clase") == "espontanea":
+                m.add_command(label="Marcar pendiente" if x.get("hecha") else "Marcar hecha ✔",
+                              command=lambda: (x.pop("hecha", None) if x.get("hecha")
+                                               else x.update(hecha=True), self.guardar()))
             self.menu_hitos(m, f["key"])
             m.add_command(label=f"Eliminar {nom}", foreground=ROJO,
                           command=lambda: (self.pausas().remove(x), self.guardar()))
