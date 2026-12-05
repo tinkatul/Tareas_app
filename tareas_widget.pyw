@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v55"
+VERSION = "2026-12-05 v56"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -4146,6 +4146,17 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
             hp = hora_min(o_)
             if hp is not None and f["ini"] > hp + 0.5:
                 f["corrida"] = f["ini"] - hp
+    # "termina cuando empieza X" que igual se pasa de X: aviso ⚠
+    fila_de = {f["key"]: f for f in filas}
+    for f in filas:
+        if f.get("pausa") or f.get("hito"):
+            continue
+        k_h = hasta(f["it"])
+        g = fila_de.get(k_h)
+        if g is not None and g is not f and f["fin_tarea"] > g["ini"] + 0.5 and \
+                f["ini"] < g["ini"] + 60 * 6 and not f.get("corrida"):
+            f["corrida"] = f["fin_tarea"] - g["ini"]
+            f["pasa_de"] = (g["it"]["obj"].get("texto") or "?", g["ini"])
     cursor = max([cursor] + [f["fin"] for f in filas])
     tareas_f = [f for f in filas if not f.get("pausa")]
     info = {"inicio": inicio, "prep": prep, "fin": cursor, "imprev": imprev,
@@ -5682,6 +5693,14 @@ class PlanVentana:
                    "antes de un hito), que no se corta." if x.get("corta") else
                    "porque espera a que termine lo de antes. Para que empiece en punto: doble "
                    "clic → tildá «Empezar en punto».")))
+            return
+        if f.get("corrida") and f.get("pasa_de"):
+            nom_h, ini_h = f["pasa_de"]
+            self.pie.configure(fg=NARANJA, text=(
+                f"⚠ {x.get('sigla')}: tenía que terminar cuando empieza {nom_h} "
+                f"({hhmm(ini_h)}), pero termina {hhmm(f['fin_tarea'])}: "
+                f"{fmt_min(f['corrida'])} de más. No entra lo de antes: achicá o sacá algo, "
+                "o arrancá más temprano."))
             return
         if f.get("corrida"):
             pedido = (f"que termine a las {hhmm(f['fin_tarea'] - f['corrida'])}"
