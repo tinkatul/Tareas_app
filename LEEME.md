@@ -161,7 +161,7 @@ Los errores se anotan en `tareas_error.log`.
 ## Celular (Google Drive)
 Para que la futura app del celular vea lo mismo, el widget puede dejar una copia en **tu** Google Drive (en una carpeta oculta de la app, no la ves entre tus archivos y la app no ve tus otros archivos).
 1. En ⚙ tildá **"Sincronizar con Google Drive (para la app del celular)"** y Guardar.
-2. La primera vez te pide **Conectar / autorizar** de nuevo, para sumar el permiso de Drive.
+2. Al Guardar te pregunta si querés dar el permiso de Drive: decí que sí, se abre Google en el navegador y ahí tildá **todas** las casillas. (También está el botón **Conectar / autorizar** justo debajo de esa casilla, al final de ⚙.)
 3. Listo: cada minuto combina con lo que haya en Drive, tarea por tarea, igual que entre PCs. Lo hace la misma PC que tiene el turno de Google. Abajo de la casilla dice cuándo fue la última vez.
 - Se comparten las tareas, el diario, el plan y las categorías. **La contraseña del mail no se sube nunca.**
 

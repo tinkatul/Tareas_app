@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v51"
+VERSION = "2026-12-05 v52"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -2394,6 +2394,37 @@ class App:
     # ------------------------------------------------------
     # AJUSTES
     # ------------------------------------------------------
+    def autorizar_google(self, parent=None, despues=None):
+        """Abre la pantalla de permisos de Google (en el navegador) y avisa cómo quedó."""
+        def mostrar(tipo, titulo, texto):
+            p = parent if parent is not None and parent.winfo_exists() else self.win
+            getattr(messagebox, tipo)(titulo, texto, parent=p)
+            if despues:
+                despues()
+
+        def tarea():
+            try:
+                self.gcal.servicio = None
+                self.gcal.serv_drive = None
+                self.gcal.conectar(interactivo=True)
+                if self.gcal.tiene_tasks:
+                    texto = (f"Conectado OK con la cuenta:\n{self.gcal.cuenta}\n\n"
+                             "Google Calendar ✔\nGoogle Tasks ✔\nGoogle Drive "
+                             + ("✔" if self.gcal.tiene_drive else "✘ (tildá todas las "
+                                                                   "casillas de permisos)"))
+                    self.cola.put(lambda: mostrar("showinfo", "Google", texto))
+                    if self.gcal.tiene_drive and self.cfg.get("drive"):
+                        self.cola.put(lambda: self.sync_drive(forzar=True))
+                else:
+                    texto = ("Google Calendar quedó conectado, pero NO se dio el permiso\n"
+                             "de Google Tasks.\n\nVolvé a apretar Conectar y, en la pantalla de "
+                             "Google,\ntildá TODAS las casillas de permisos.")
+                    self.cola.put(lambda: mostrar("showwarning", "Google", texto))
+            except Exception as ex:
+                err = str(ex)
+                self.cola.put(lambda: mostrar("showerror", "Google", err))
+        threading.Thread(target=tarea, daemon=True).start()
+
     def ajustes(self):
         top = self.dialogo(f"Ajustes  ·  versión {VERSION}")
         top.configure(padx=0, pady=0)
@@ -2528,26 +2559,7 @@ class App:
                  justify="left").grid(row=24, column=0, columnspan=3, sticky="w")
 
         def conectar():
-            def tarea():
-                try:
-                    self.gcal.servicio = None
-                    self.gcal.conectar(interactivo=True)
-                    if self.gcal.tiene_tasks:
-                        texto = (f"Conectado OK con la cuenta:\n{self.gcal.cuenta}\n\n"
-                                 "Google Calendar ✔\nGoogle Tasks ✔\nGoogle Drive "
-                                 + ("✔" if self.gcal.tiene_drive else "✘ (tildá todas las "
-                                                                       "casillas de permisos)"))
-                        self.root.after(0, lambda: messagebox.showinfo("Google", texto, parent=d))
-                    else:
-                        texto = ("Google Calendar quedó conectado, pero NO se dio el permiso\n"
-                                 "de Google Tasks.\n\nVolvé a apretar Conectar y, en la pantalla de "
-                                 "Google,\ntildá TODAS las casillas de permisos.")
-                        self.root.after(0, lambda: messagebox.showwarning("Google", texto, parent=d))
-                except Exception as ex:
-                    err = str(ex)
-                    self.root.after(0, lambda: messagebox.showerror(
-                        "Google Calendar", err, parent=d))
-            threading.Thread(target=tarea, daemon=True).start()
+            self.autorizar_google(d)
         if disp:
             self.boton(d, "Conectar / autorizar", conectar, bg=BG3).grid(
                 row=25, column=1, sticky="w", padx=6, pady=4)
@@ -2570,9 +2582,12 @@ class App:
             cfg.get("diario_tasks", True))
         chk("Sincronizar con Google Drive (para la app del celular)", "drive", 37,
             cfg.get("drive", False))
+        if disp:
+            self.boton(d, "Conectar / autorizar", conectar, bg=BG3).grid(
+                row=39, column=0, columnspan=3, sticky="w", pady=(2, 4))
         tk.Label(d, text=getattr(self, "drive_estado", "") or
                  "Guarda todo en una carpeta privada de la app en tu Drive. "
-                 "La primera vez hay que volver a tocar «Conectar / autorizar».",
+                 "La primera vez tocá «Conectar / autorizar» (acá abajo) y tildá todas las casillas.",
                  bg=BG, fg=GRIS, font=(FUENTE, 8), wraplength=330,
                  justify="left").grid(row=38, column=0, columnspan=3, sticky="w")
         self.lbl(d, "Lista de Google Tasks").grid(row=36, column=0, sticky="w")
@@ -2632,10 +2647,12 @@ class App:
             if activar_drive:
                 tok = leer_json(GCAL_TOKEN, {}) or {}
                 if SCOPE_DRIVE not in (tok.get("scopes") or []):
-                    messagebox.showinfo(
-                        "Google Drive", "Para sincronizar con Drive falta darle el permiso.\n\n"
-                        "Abrí de nuevo ⚙ y tocá «Conectar / autorizar»; en la pantalla de Google "
-                        "tildá todas las casillas.", parent=d)
+                    if messagebox.askyesno(
+                            "Google Drive", "Para sincronizar con Drive falta darle el permiso.\n\n"
+                            "¿Abrir ahora la pantalla de Google?\n"
+                            "(se abre en el navegador: tildá TODAS las casillas y aceptá)",
+                            parent=d):
+                        self.autorizar_google()
                 else:
                     self.root.after(500, lambda: self.sync_drive(forzar=True))
             top.destroy()
