@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v66"
+VERSION = "2026-12-05 v68"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -1805,7 +1805,7 @@ class App:
 
     def completar(self, t):
         """Marca hecha; si se repite, crea la próxima."""
-        t["hecha"] = True
+        marcar_hecha(t)
         self.generar_siguiente(t)
 
     def generar_siguiente(self, t):
@@ -1833,7 +1833,7 @@ class App:
         return nueva
 
     def desmarcar(self, t):
-        t["hecha"] = False
+        marcar_hecha(t, False)
         sig = self.tarea_por_id(t.pop("rep_sig", None)) if t.get("rep_sig") else None
         if sig and not sig["hecha"]:
             # todavía no se usó la próxima: se saca y esta vuelve a repetirse
@@ -2890,7 +2890,7 @@ class App:
         txt.pack(side="left", fill="x", expand=True)
 
         def alternar(e=None):
-            it["hecha"] = not it.get("hecha")
+            marcar_hecha(it, not it.get("hecha"))
             self.cambio_dia()
         chk.bind("<Button-1>", alternar)
         txt.bind("<Double-Button-1>", lambda e: self.editar_item(fila, txt, it))
@@ -3939,8 +3939,11 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
         # la pausa empieza a su hora, o cuando termina la tarea que estaba en curso
         while fijas and hora_min(fijas[0]) <= cursor:
             p_ = fijas.pop(0)
-            # una tarea espontánea es algo que ya pasó: queda a su hora, no se corre
-            poner_pausa(p_, hora_min(p_) if p_.get("clase") == "espontanea" else cursor)
+            # una tarea espontánea es algo que ya pasó: queda a su hora, no se corre;
+            # lo mismo lo que tenía hora antes de reorganizar
+            ya_paso = p_.get("clase") == "espontanea" or (piso is not None
+                                                           and hora_min(p_) < piso)
+            poner_pausa(p_, hora_min(p_) if ya_paso else cursor)
 
     rango = {k: n for n, k in enumerate(orden or [])}   # orden puesto a mano (arrastrando)
     n_tarea = 0
@@ -3948,14 +3951,60 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
     # (lo hecho va primero, en su lugar; lo que está a medias termina después de esa hora)
     piso = hora_min({"hora": cfg_plan.get("desde")})
     cursor_antes = None
+    if piso is not None and piso > inicio:
+        # lo hecho ya pasó: a la hora en que se tildó (si se sabe) o, si no, todo seguido
+        # terminando a la hora desde la que se reorganizó. Nunca después de ahora.
+        hoy_s = date.today().isoformat()
+        ya_hechas = [it for it in pendientes if it["obj"].get("hecha")]
+        sin_hora = []
+        for it in ya_hechas:
+            hh = str(it["obj"].get("hecha_hora") or "")
+            if hh.startswith(hoy_s) and len(hh) >= 16:
+                fin_h = min(piso, int(hh[11:13]) * 60 + int(hh[14:16]))
+            else:
+                sin_hora.append(it)
+                continue
+            d_ = dur_de(it)
+            fila_y = {"key": it["key"], "it": it, "setup": 0, "ini_setup": fin_h - d_,
+                      "ini": fin_h - d_, "fin_tarea": fin_h, "fin": fin_h, "imprev": 0,
+                      "dur": d_, "valor": int(it["obj"].get("imp") or 2)
+                      * int(it["obj"].get("urg") or 2), "orden": None}
+            filas.append(fila_y)
+            hechos[it["key"]] = fila_y
+            pendientes.remove(it)
+        # lo que ya ocupa ese tiempo (pausas con hora, lo tildado con hora): no se pisa
+        ocupado = [(hora_min(p), hora_min(p) + int(p.get("dur") or 15)) for p in pausas
+                   if hora_min(p) is not None and not p.get("despues") and hora_min(p) < piso]
+        ocupado += [(f_["ini"], f_["fin"]) for f_ in filas]
+        ocupado += [(piso - dur_de(i) * int(i["obj"].get("avance") or 0) / 100, piso)
+                    for i in pendientes if not i["obj"].get("hecha")
+                    and int(i["obj"].get("avance") or 0) > 0]   # lo hecho de lo que está a medias
+        t_ = piso
+        for it in reversed(sorted(sin_hora, key=lambda i: rango.get(i["key"], 999))):
+            d_ = dur_de(it)
+            movido = True
+            while movido:
+                movido = False
+                for a_, b_ in ocupado:
+                    if a_ < t_ - 0.5 and b_ > t_ - d_ + 0.5:   # se pisa: va antes de eso
+                        t_ = a_
+                        movido = True
+            ocupado.append((t_ - d_, t_))
+            fila_y = {"key": it["key"], "it": it, "setup": 0, "ini_setup": t_ - d_,
+                      "ini": t_ - d_, "fin_tarea": t_, "fin": t_, "imprev": 0, "dur": d_,
+                      "valor": int(it["obj"].get("imp") or 2) * int(it["obj"].get("urg") or 2),
+                      "orden": None}
+            t_ -= d_
+            filas.append(fila_y)
+            hechos[it["key"]] = fila_y
+            pendientes.remove(it)
     while pendientes:
         pausas_fijas_vencidas()
         if piso is not None and cursor < piso and not any(
                 i["obj"].get("hecha") for i in pendientes):
             while fijas and hora_min(fijas[0]) < piso:   # lo que ya pasó, a su hora
                 p_ = fijas.pop(0)
-                poner_pausa(p_, hora_min(p_) if p_.get("clase") == "espontanea"
-                            else max(cursor, hora_min(p_)))
+                poner_pausa(p_, hora_min(p_))   # ya pasó: a su hora
             if cursor < piso:
                 cursor_antes, cursor = cursor, piso
         for b in [b for b in bloques if b.get("esperaba") and not espera(b)]:
@@ -4297,6 +4346,15 @@ def mezclar(c1, c2, t):
     except (ValueError, TypeError):
         return c1
     return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(a, b))
+
+
+def marcar_hecha(o, valor=True):
+    """Tilda / destilda y anota a qué hora se terminó (para ubicarla en el plan del día)."""
+    o["hecha"] = bool(valor)
+    if valor:
+        o["hecha_hora"] = datetime.now().isoformat(timespec="minutes")
+    else:
+        o.pop("hecha_hora", None)
 
 
 def hhmm(minutos):
@@ -5778,6 +5836,13 @@ class PlanVentana:
                         xa, xb = X(fa["fin"]), X(f["ini"] - f["setup"])
                         c.create_line(xa, ya, xa + 6, ya, xa + 6, yb, xb, yb, fill="#c0504d",
                                       width=2, arrow="last", arrowshape=(8, 10, 3))
+        # fondo suave: lo que ya pasó (hasta ahora), de arriba hasta el hito
+        if ahora > t0:
+            n_h = next((n for n, r in enumerate(renglones) if r and r.get("hito")),
+                       len(renglones) - 1)
+            fondo = c.create_rectangle(x_gantt, y0, X(min(ahora, t1)), y0 + fila_h * (n_h + 1),
+                                       fill="#1b2a21", outline="")
+            c.tag_lower(fondo)
         c.configure(scrollregion=(0, 0, ancho, y0 + fila_h * (len(renglones) + 1)))
 
     def horas_barra(self, c, X, f, yc, x_min, col="#9a9a9a"):
@@ -6149,7 +6214,7 @@ class PlanVentana:
         if it["clase"] == "t":
             self.app.alternar_hecha(x)
         else:
-            x["hecha"] = not x.get("hecha")
+            marcar_hecha(x, not x.get("hecha"))
             self.app.cambio_dia()
 
     def quitar(self, it):
