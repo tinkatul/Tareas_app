@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v72"
+VERSION = "2026-12-05 v73"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -3155,7 +3155,7 @@ class App:
             k = f["it"]["key"]
             if f["it"].get("clase") in ("p", "h"):
                 inis[k] = min(inis.get(k, f["ini"]), f["ini"])
-        cuentas = []
+        cuentas, disparar = [], []
         for k, ini in inis.items():
             o = next(f["it"]["obj"] for f in filas if f["it"]["key"] == k)
             try:
@@ -3177,10 +3177,10 @@ class App:
                 pos = self.cuentas_posponer.get(id_av)
                 if id_av not in self.cuentas_avisadas:
                     self.cuentas_avisadas.add(id_av)
-                    self.alarma_cuenta(c)
+                    disparar.append(c)
                 elif pos and ahora >= pos and ahora < cuando:
                     self.cuentas_posponer.pop(id_av, None)
-                    self.alarma_cuenta(c)
+                    disparar.append(c)
             elif ahora < disparo - timedelta(minutes=2):
                 # se movió para más tarde (se reorganizó): la alarma vuelve a quedar armada
                 self.cuentas_avisadas.discard(id_av)
@@ -3188,6 +3188,8 @@ class App:
         cuentas.sort(key=lambda c: c["cuando"])
         self.cuentas = cuentas
         self.pintar_cuenta()
+        for c in disparar:
+            self.alarma_cuenta(dict(c))
 
     def alarma_cuenta(self, c):
         """Suena y muestra un cartel que queda arriba con la cuenta regresiva."""
@@ -3195,12 +3197,7 @@ class App:
             if getattr(tw, "tid", None) == "cuenta" + c["key"]:
                 tw.destroy()
         self.toasts = [tw for tw in self.toasts if tw.winfo_exists()]
-        if winsound:
-            def sonar3(n=3):
-                self.sonar()
-                if n > 1:
-                    self.root.after(900, lambda: sonar3(n - 1))
-            sonar3()
+        self.sonar_alarma()
         if self.cfg["mostrar_al_avisar"] and not self.visible:
             self.mostrar()
         self.parpadear(NARANJA, 8)
@@ -3210,8 +3207,9 @@ class App:
         tw.attributes("-topmost", True)
         caja = tk.Frame(tw, bg=BG2, padx=12, pady=10)
         caja.pack(fill="both", expand=True, padx=(5, 1), pady=1)
-        tk.Label(caja, text=f"{self.BELL}  {c['icono']} {c['texto']} a las {c['cuando']:%H:%M}",
-                 bg=BG2, fg=NARANJA, font=(FUENTE, 10, "bold"), anchor="w").pack(fill="x")
+        titulo = tk.Label(caja, text="", bg=BG2, fg=NARANJA, font=(FUENTE, 10, "bold"),
+                          anchor="w")
+        titulo.pack(fill="x")
         reloj = tk.Label(caja, text="", bg=BG2, fg="white", font=("Consolas", 22, "bold"),
                          anchor="w")
         reloj.pack(fill="x", pady=(4, 2))
@@ -3228,17 +3226,29 @@ class App:
                 datetime.now() + timedelta(minutes=m))
             cerrar()
 
-        def tic():
+        def tic(n=0):
             if not tw.winfo_exists():
                 return
+            # sigue al plan: si cambiaste la hora del traslado, el cartel se actualiza
+            act = next((x for x in self.cuentas if x["key"] == c["key"]), None)
+            if act:
+                c.update(act)
             rest = (c["cuando"] - datetime.now()).total_seconds()
-            if rest <= -60:
+            if (rest <= -60 or (not act and rest > 0)   # ya pasó, o lo sacaste / sin alarma
+                    or rest > (c["aviso"] + 2) * 60):   # lo pasaste para más tarde: vuelve a avisar
                 cerrar()
                 return
+            titulo.configure(text=f"{self.BELL}  {c['icono']} {c['texto']} a las "
+                                  f"{c['cuando']:%H:%M}")
+            if n % 2 == 0:   # que no lo tape la ventana del plan (también va arriba de todo)
+                try:
+                    tw.attributes("-topmost", True)
+                    tw.lift()
+                except tk.TclError:
+                    pass
             reloj.configure(text="¡Ahora!" if rest <= 0 else "faltan " + fmt_reloj(math.ceil(rest)),
                             fg=ROJO if rest <= 120 else NARANJA)
-            tw.after(500, tic)
-        tic()
+            tw.after(500, lambda: tic(n + 1))
         self.boton(fb, "Listo", cerrar, bg="#245c34", hover="#2f7a45", tam=9).pack(side="left")
         self.boton(fb, "Avisame en 5 min", lambda: posponer(5), bg=BG3,
                    tam=9).pack(side="left", padx=4)
@@ -3246,6 +3256,25 @@ class App:
                    tam=9).pack(side="left")
         self.toasts.append(tw)
         self.apilar_toasts()
+        tic()
+
+    def sonar_alarma(self):
+        """Pitidos fuertes (no depende del sonido de notificaciones de Windows)."""
+        if not winsound:
+            return
+
+        def tarea():
+            try:
+                for _ in range(3):
+                    for fr in (880, 1175, 1480):
+                        winsound.Beep(fr, 160)
+                    _reloj.sleep(0.4)
+            except Exception:
+                try:
+                    winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+                except Exception:
+                    pass
+        threading.Thread(target=tarea, daemon=True).start()
 
     def pintar_cuenta(self):
         """Franja con la cuenta regresiva hasta el próximo traslado / hito con alarma."""
