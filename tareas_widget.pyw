@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v54"
+VERSION = "2026-12-05 v55"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -3907,10 +3907,29 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
     def poner_pausa(p, ini):
         nonlocal cursor
         dur = int(p.get("dur") or 15)
+        # otra pausa que tiene que empezar en punto (el almuerzo) corta a esta, que sigue después
+        partes = []
+        while fijas and fijas[0] is not p and fijas[0].get("corta") \
+                and ini + 1 <= hora_min(fijas[0]) < ini + dur - 0.5:
+            h = hora_min(fijas[0])
+            partes.append({"key": f"p{p.get('id')}#{len(partes) + 1}", "pausa": True,
+                           "it": {"key": f"p{p.get('id')}", "obj": p, "clase": "p",
+                                  "color": "#666666"},
+                           "setup": 0, "ini_setup": ini, "ini": ini, "fin_tarea": h, "fin": h,
+                           "imprev": 0, "dur": h - ini, "valor": 0, "orden": None})
+            filas.append(partes[-1])
+            dur -= h - ini
+            cursor = max(cursor, h)
+            poner_pausa(fijas.pop(0), h)
+            ini = cursor
         f = {"key": f"p{p.get('id')}", "pausa": True,
              "it": {"key": f"p{p.get('id')}", "obj": p, "clase": "p", "color": "#666666"},
              "setup": 0, "ini_setup": ini, "ini": ini, "fin_tarea": ini + dur, "fin": ini + dur,
              "imprev": 0, "dur": dur, "valor": 0, "orden": None}
+        if partes:
+            f["sigue"] = True   # la continuación: no avisa que quedó corrida
+            for n_, pa in enumerate(partes + [f]):
+                pa["partes"], pa["n_parte"] = len(partes) + 1, n_ + 1
         filas.append(f)
         cursor = max(cursor, f["fin"])
 
@@ -4123,7 +4142,7 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
     for f in filas:   # pausas con hora que quedaron más tarde: aviso ⚠
         o_ = f["it"]["obj"]
         if f.get("pausa") and not f.get("libre") and not f.get("hito") and not f.get("bloque") \
-                and o_.get("hora") and not o_.get("despues"):
+                and not f.get("sigue") and o_.get("hora") and not o_.get("despues"):
             hp = hora_min(o_)
             if hp is not None and f["ini"] > hp + 0.5:
                 f["corrida"] = f["ini"] - hp
@@ -5047,8 +5066,8 @@ class PlanVentana:
         e_h.grid(row=4, column=1, sticky="w", ipady=2)
         e_h.bind("<Key>", lambda ev: v_cuando.set("hora"))
         v_corta = tk.BooleanVar(value=bool(p.get("corta")))
-        tk.Checkbutton(d, text="corta la tarea en curso, que sigue después\n"
-                               "(sin tildar: espera a que termine)",
+        tk.Checkbutton(d, text="Empezar en punto: si hay algo en curso,\n"
+                               "se corta y sigue después",
                        variable=v_corta, command=lambda: v_cuando.set("hora"), bg=BG,
                        fg="#bbbbbb", selectcolor=BG3, activebackground=BG,
                        activeforeground="white", font=(FUENTE, 8), justify="left").grid(
@@ -5430,7 +5449,9 @@ class PlanVentana:
             if f.get("pausa"):  # tiempo muerto en gris (traslado: rojito, libre: punteado)
                 ct, cb, cr, _ = colores_pausa(x)
                 c.create_text(colx["Tarea"] + 3, yc, anchor="w", fill=ct,
-                              text=x.get("texto", "Pausa"), font=(FUENTE, 9, "italic"))
+                              text=x.get("texto", "Pausa") + (f" ({f['n_parte']}/{f['partes']})"
+                                                              if f.get("partes") else ""),
+                              font=(FUENTE, 9, "italic"))
                 c.create_text(colx["Dur."] + 3, yc, anchor="w", fill=ct,
                               text=fmt_horas(f["dur"]), font=(FUENTE, 9))
                 c.create_text(colx["Horario"] + 3, yc, anchor="w",
@@ -5656,8 +5677,11 @@ class PlanVentana:
         if f.get("corrida") and f.get("pausa"):
             self.pie.configure(fg=NARANJA, text=(
                 f"⚠ {x.get('texto', 'Pausa')}: la pusiste a las {hhmm(f['ini'] - f['corrida'])}, "
-                f"pero queda a las {hhmm(f['ini'])} ({fmt_min(f['corrida'])} tarde) porque lo de "
-                "antes no termina. Tildá «corta la tarea en curso» para que empiece en punto."))
+                f"pero queda a las {hhmm(f['ini'])} ({fmt_min(f['corrida'])} tarde) "
+                + ("porque a esa hora hay otra cosa con horario fijo (una barra fijada o lo de "
+                   "antes de un hito), que no se corta." if x.get("corta") else
+                   "porque espera a que termine lo de antes. Para que empiece en punto: doble "
+                   "clic → tildá «Empezar en punto».")))
             return
         if f.get("corrida"):
             pedido = (f"que termine a las {hhmm(f['fin_tarea'] - f['corrida'])}"
