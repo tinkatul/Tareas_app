@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v57"
+VERSION = "2026-12-05 v58"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -3851,6 +3851,8 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
                     f["corrida"] = delta
                 b["B0"] += delta
                 b["fin"] += delta
+        if piso is not None and cursor < piso and b["elasticos"]:
+            cursor = min(piso, b["B0"])
         for n, it in enumerate(b["elasticos"]):   # se estiran hasta el bloque
             x = it["obj"]
             su = setup_de(x, not filas or filas[-1].get("pausa"))
@@ -3940,8 +3942,19 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
 
     rango = {k: n for n, k in enumerate(orden or [])}   # orden puesto a mano (arrastrando)
     n_tarea = 0
+    # "reorganizar desde ahora": lo que no está hecho no puede empezar antes de esa hora
+    # (lo hecho va primero, en su lugar; lo que está a medias termina después de esa hora)
+    piso = hora_min({"hora": cfg_plan.get("desde")})
+    cursor_antes = None
     while pendientes:
         pausas_fijas_vencidas()
+        if piso is not None and cursor < piso and not any(
+                i["obj"].get("hecha") for i in pendientes):
+            while fijas and hora_min(fijas[0]) < piso:   # lo que ya pasó, a su hora
+                p_ = fijas.pop(0)
+                poner_pausa(p_, max(cursor, hora_min(p_)))
+            if cursor < piso:
+                cursor_antes, cursor = cursor, piso
         for b in [b for b in bloques if b.get("esperaba") and not espera(b)]:
             b["esperaba"] = False
             if cursor > b["B0"] + 0.5:   # se le pasó la hora esperando: va ahora, corrida
@@ -3949,6 +3962,13 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
         listos = [it for it in pendientes if all(d["key"] in hechos for d in deps(it))]
         if not listos:  # dependencias circulares: se ignoran
             listos = pendientes
+        if piso is not None:
+            ya = [i for i in listos if i["obj"].get("hecha")]
+            a_medias = [i for i in listos if int(i["obj"].get("avance") or 0) > 0]
+            if ya:
+                listos = ya            # lo hecho ya pasó: va antes de ahora
+            elif a_medias and cursor_antes is not None:
+                listos = a_medias      # lo que estabas haciendo sigue primero
         if fijas and not fijas[0].get("corta") and hora_min(fijas[0]) > cursor + 0.5:
             # una pausa con hora (sin "corta"): no empezar algo que no termina antes;
             # se elige lo que entra y, si no entra nada y falta poco, se espera libre
@@ -4053,6 +4073,11 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
         else:
             ini_setup = max([cursor] + [f["fin"] for f in despues])
             ini_tarea = ini_setup + su
+            if cursor_antes is not None and int(x.get("avance") or 0) > 0 and not despues:
+                # a medias: lo hecho queda antes de ahora y lo que falta, después
+                ini_tarea = max(cursor_antes + su, piso - dur * int(x["avance"]) / 100)
+                ini_setup = ini_tarea - su
+                cursor_antes = None
         fila = {"key": it["key"], "it": it, "setup": su, "ini_setup": ini_setup, "ini": ini_tarea,
                 "fin_tarea": ini_tarea + dur, "fin": ini_tarea + dur + imp_t, "imprev": imp_t,
                 "dur": dur, "valor": int(x.get("imp") or 2) * int(x.get("urg") or 2),
@@ -4340,6 +4365,11 @@ class PlanVentana:
             tk.Label(campos, text="  ", bg=BG2).pack(side="left")
         campo("Arranque", "inicio", 6)
         a.boton(campos, "ahora", self.desde_ahora, bg=BG3, tam=8).pack(side="left", padx=(0, 10))
+        self.b_reorg = a.boton(campos, "⟳ Reorganizar desde ahora", self.reorganizar, bg="#1f4f5c",
+                               hover="#2a6878", tam=8)
+        self.b_reorg.pack(side="left", padx=(0, 2))
+        self.b_quitar = a.boton(campos, "✕", lambda: self.reorganizar(quitar=True), bg=BG3,
+                                hover="#7a2a2a", tam=8)
         campo("Imprevistos", "imprevistos", 4, "min")
         campo("Setup", "setup", 3, "min")
         campo("Preparación", "preparacion", 3, "min")
@@ -4789,6 +4819,16 @@ class PlanVentana:
         self.app.guardar_config()
         self.dibujar()
 
+    def reorganizar(self, quitar=False):
+        """Lo que no está hecho pasa a empezar desde ahora (✕: vuelve al plan desde el arranque)."""
+        dia = self.app.diario.setdefault(date.today().isoformat(), {"items": []})
+        if quitar:
+            dia.pop("desde", None)
+        else:
+            n = datetime.now()
+            dia["desde"] = hhmm(n.hour * 60 + n.minute)
+        self.guardar()
+
     def desde_ahora(self):
         n = datetime.now()
         m = (n.hour * 60 + n.minute + 4) // 5 * 5
@@ -5176,8 +5216,16 @@ class PlanVentana:
         self.anotar()
         items = self.items()
         orden = self.orden()
-        filas, info = calcular_plan_libre(items, self.cfgp, self.pausas(), orden, self.hitos(),
-                                          self.fijas_t())
+        desde = self.app.diario.get(date.today().isoformat(), {}).get("desde")
+        filas, info = calcular_plan_libre(items, dict(self.cfgp, desde=desde), self.pausas(),
+                                          orden, self.hitos(), self.fijas_t())
+        if desde:
+            self.b_reorg.configure(text=f"⟳ Reorganizado {desde} · actualizar")
+            if not self.b_quitar.winfo_ismapped():
+                self.b_quitar.pack(side="left", padx=(0, 10), after=self.b_reorg)
+        else:
+            self.b_reorg.configure(text="⟳ Reorganizar desde ahora")
+            self.b_quitar.pack_forget()
         if orden:
             self.b_auto.pack(side="left", padx=(0, 6))
         else:
