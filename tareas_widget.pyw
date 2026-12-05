@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v56"
+VERSION = "2026-12-05 v57"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -4403,6 +4403,13 @@ class PlanVentana:
         self.ref = tk.Frame(cuerpo, bg=BG2, width=230)
         self.ref_lienzo = tk.Canvas(self.ref, bg=BG2, highlightthickness=0, width=230)
         self.ref_lienzo.pack(fill="both", expand=True)
+        # con las referencias ocultas queda una pestañita a la derecha para volver a mostrarlas
+        self.ref_tira = tk.Label(cuerpo, text="◂\n\n" + "\n".join("Referencias"), bg=BG2,
+                                 fg="#bbbbbb", font=(FUENTE, 8, "bold"), cursor="hand2",
+                                 padx=5, pady=10, anchor="n")
+        self.ref_tira.bind("<Button-1>", lambda e: self.alternar_ref())
+        self.ref_tira.bind("<Enter>", lambda e: self.ref_tira.configure(fg="white", bg=BG3))
+        self.ref_tira.bind("<Leave>", lambda e: self.ref_tira.configure(fg="#bbbbbb", bg=BG2))
         self.lienzo = tk.Canvas(cuerpo, bg=BG, highlightthickness=0)
         self.lienzo.pack(side="left", fill="both", expand=True)
         self.lienzo.bind("<Configure>", lambda e: self.dibujar())
@@ -5189,11 +5196,6 @@ class PlanVentana:
         else:
             self.dibujar_gantt(filas, info)
         self.dibujar_referencias(items)
-        if not self.ver_ref:
-            self.top.update_idletasks()
-            t = c.create_text(c.winfo_width() - 8, 8, anchor="ne", text="◂ Referencias",
-                              fill=GRIS, font=(FUENTE, 9))
-            c.tag_bind(t, "<Button-1>", lambda e: self.alternar_ref())
         hechas = sum(1 for f in filas if f["it"]["obj"].get("hecha") and not f.get("pausa"))
         self.pie.configure(text=(
             f"{info['n']} tareas · {hechas} hechas · tareas {fmt_horas(info['tareas'])} · "
@@ -5606,7 +5608,10 @@ class PlanVentana:
     def dibujar_referencias(self, items):
         if not self.ver_ref:
             self.ref.pack_forget()
+            if not self.ref_tira.winfo_ismapped():
+                self.ref_tira.pack(side="right", fill="y", before=self.lienzo)
             return
+        self.ref_tira.pack_forget()
         if not self.ref.winfo_ismapped():
             self.ref.pack(side="right", fill="y", before=self.lienzo)
         c = self.ref_lienzo
