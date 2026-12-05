@@ -1,0 +1,9 @@
+# datos personales y credenciales: nunca al repo
+token.json
+credentials.json
+tareas*.json
+tareas_config*.json
+tareas_local_*.json
+tareas_drive_base.json
+*.log
+__pycache__/
