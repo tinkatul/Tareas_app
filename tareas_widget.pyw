@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v50"
+VERSION = "2026-12-05 v51"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -3906,6 +3906,35 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
         listos = [it for it in pendientes if all(d["key"] in hechos for d in deps(it))]
         if not listos:  # dependencias circulares: se ignoran
             listos = pendientes
+        if fijas and not fijas[0].get("corta") and hora_min(fijas[0]) > cursor + 0.5:
+            # una pausa con hora (sin "corta"): no empezar algo que no termina antes;
+            # se elige lo que entra y, si no entra nada y falta poco, se espera libre
+            h_p = hora_min(fijas[0])
+            tras_pausa = not filas or filas[-1].get("pausa")
+
+            def entra(i):
+                if i["obj"].get("partir"):
+                    return True
+                o_ = i["obj"]
+                su_ = setup_def if o_.get("setup") in (None, "") else int(o_["setup"])
+                if tras_pausa and o_.get("setup") in (None, ""):
+                    su_ = 0
+                return cursor + su_ + dur_de(i) * (1 + imprev / total_dur) <= h_p + 0.5
+            cabe = [i for i in listos if entra(i)]
+            if cabe:
+                listos = cabe
+            elif h_p - cursor <= 20:
+                if h_p - cursor >= 1:
+                    filas.append({"key": f"lp{len(filas)}", "pausa": True, "libre": True,
+                                  "it": {"key": f"lp{len(filas)}", "clase": "l", "color": "#444444",
+                                         "obj": {"texto": "libre", "clase": "libre"}},
+                                  "setup": 0, "ini_setup": cursor, "ini": cursor, "fin_tarea": h_p,
+                                  "fin": h_p, "imprev": 0, "dur": h_p - cursor, "valor": 0,
+                                  "orden": None})
+                p_ = fijas.pop(0)
+                cursor = h_p
+                poner_pausa(p_, h_p)
+                continue
         # mayor valor; si empatan, mayor importancia, mayor urgencia y la más corta.
         # Una tarea que destraba a otra más prioritaria hereda esa prioridad
         # (si CA vale 12 y depende de AT, AT pasa adelante como si valiera 12).
@@ -4105,7 +4134,17 @@ def calcular_plan_libre(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_
         despues = sum(f["dur"] for f in filas if not f.get("bloque") and not f.get("hito")
                       and not f.get("libre") and f["ini"] >= hm - 0.5)
         libre = sum(f["dur"] for f in filas if f.get("libre") and f["fin"] <= hm + 0.5)
-        return round(tarde / 5), round(despues / 5), round(libre / 5)
+        corrida = 0   # pausas con hora (el almuerzo) que quedaron más tarde de su hora
+        for f in filas:
+            if f.get("pausa") and not f.get("libre") and not f.get("hito"):
+                o_ = f["it"]["obj"]
+                if o_.get("hora") and not o_.get("despues"):
+                    try:
+                        hh, _, mm = str(o_["hora"]).partition(":")
+                        corrida += max(0, f["ini"] - (int(hh) * 60 + int(mm or 0)))
+                    except ValueError:
+                        pass
+        return round(tarde / 5), round(despues / 5), round(corrida / 5), round(libre / 5)
     mejor, p_mejor, f_mejor = base, puntaje(base), 1.0
     for n in range(5, 301, 5):   # de 5 % a 300 %
         f = n / 100
