@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v75"
+VERSION = "2026-12-05 v76"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -2130,6 +2130,12 @@ class App:
         m.add_command(label="Nueva tarea…", command=lambda: self.dialogo_tarea())
         m.add_command(label="▦ Plan del día (fichas / Gantt)…", command=self.abrir_plan)
         m.add_command(label="Ajustes…", command=self.ajustes)
+        hoy_ = date.today().isoformat()
+        tapadas = [c for c in self.cuentas
+                   if (hoy_, c["key"]) in self.cuentas_ocultas | self.cuentas_listas]
+        if tapadas:   # cerraste la cuenta regresiva: se puede volver a mostrar
+            m.add_command(label=f"⏰ Volver a mostrar la cuenta regresiva ({tapadas[0]['texto']} "
+                                f"{tapadas[0]['cuando']:%H:%M})", command=self.mostrar_cuentas)
         m.add_separator()
         self._v_top = tk.BooleanVar(value=self.cfg["topmost"])
         self._v_oc = tk.BooleanVar(value=self.cfg["ocultar_completadas"])
@@ -3242,7 +3248,10 @@ class App:
         self.cuentas = cuentas
         self.pintar_cuenta()
         for c in disparar:
+            self.cuentas_ocultas.discard((hoy.isoformat(), c["key"]))   # vuelve a verse
             self.alarma_cuenta(dict(c))
+        if disparar:
+            self.pintar_cuenta()
 
     def alarma_cuenta(self, c):
         """Suena y muestra un cartel que queda arriba con la cuenta regresiva."""
@@ -3316,6 +3325,13 @@ class App:
         self.toasts.append(tw)
         self.apilar_toasts()
         tic()
+
+    def mostrar_cuentas(self):
+        """Vuelve a mostrar la cuenta regresiva que cerraste con × (o con «Listo»)."""
+        hoy = date.today().isoformat()
+        self.cuentas_ocultas = {k for k in self.cuentas_ocultas if k[0] != hoy}
+        self.cuentas_listas = {k for k in self.cuentas_listas if k[0] != hoy}
+        self.pintar_cuenta()
 
     def cuenta_lista(self, key):
         """«Listo» en el cartel: se cierra y deja de mostrarse la franja en el plan."""
@@ -5412,6 +5428,7 @@ class PlanVentana:
         """Guarda la alarma (minutos antes) en el hito / pausa; vacío o 0 = sin alarma."""
         txt = (txt or "").strip()
         try:
+            txt = re.sub(r"\s*min(utos?)?\.?$", "", txt.lower())   # "10 min" = 10
             m = parse_anticipo(txt) if txt and txt != "0" else 0
         except (ValueError, ZeroDivisionError):
             m = 0
