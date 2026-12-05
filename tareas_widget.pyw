@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v53"
+VERSION = "2026-12-05 v54"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -3789,18 +3789,25 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
                         "filas": filas_b[::-1] + [fila_h], "elasticos": []})
     # tareas con horario fijo (barra corrida con el mouse en el Gantt)
     for k, hora in (fijas_t or {}).items():
-        T = hora_min({"hora": hora})
-        if k in en_bloque or k not in por_clave or T is None:
+        # 'HH:MM' = empieza a esa hora; {"ini", "fin"} = empieza y/o termina a esa hora
+        h_ini, h_fin = (hora.get("ini"), hora.get("fin")) if isinstance(hora, dict) else (hora, None)
+        T, T_fin = hora_min({"hora": h_ini}), hora_min({"hora": h_fin})
+        if k in en_bloque or k not in por_clave or (T is None and T_fin is None):
             continue
         it = por_clave[k]
         x = it["obj"]
         dur = dur_de(it)
+        if T is not None and T_fin is not None:
+            dur = max(5, T_fin - T)     # empieza y termina a una hora: dura lo que hay entre
+        elif T_fin is not None:
+            T = T_fin - dur             # solo la hora de fin: se arma para atrás
         su = setup_de(x, False)
         imp_t = imprev * dur / total_dur
         fila = {"key": k, "it": it, "setup": su, "ini_setup": T - su, "ini": T,
                 "fin_tarea": T + dur, "fin": T + dur + imp_t, "imprev": imp_t, "dur": dur,
                 "valor": int(x.get("imp") or 2) * int(x.get("urg") or 2), "orden": None,
-                "bloque": f"f{k}", "fija": True}
+                "bloque": f"f{k}", "fija": True, "fin_fijo": T_fin is not None,
+                "solo_fin": h_ini is None}
         bloques.append({"id": f"f{k}", "B0": T - su, "fin": fila["fin"], "filas": [fila],
                         "elasticos": []})
         en_bloque.add(k)
@@ -4113,6 +4120,13 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
                 n += 1
                 num[f["it"]["key"]] = n
             f["orden"] = num[f["it"]["key"]]
+    for f in filas:   # pausas con hora que quedaron más tarde: aviso ⚠
+        o_ = f["it"]["obj"]
+        if f.get("pausa") and not f.get("libre") and not f.get("hito") and not f.get("bloque") \
+                and o_.get("hora") and not o_.get("despues"):
+            hp = hora_min(o_)
+            if hp is not None and f["ini"] > hp + 0.5:
+                f["corrida"] = f["ini"] - hp
     cursor = max([cursor] + [f["fin"] for f in filas])
     tareas_f = [f for f in filas if not f.get("pausa")]
     info = {"inicio": inicio, "prep": prep, "fin": cursor, "imprev": imprev,
@@ -4222,6 +4236,18 @@ def mezclar(c1, c2, t):
 def hhmm(minutos):
     m = int(round(minutos))
     return f"{(m // 60) % 24:02d}:{m % 60:02d}"
+
+
+def hora_a_min(txt):
+    """'13:30', '13.30', '13 30', '1330', '9' → minutos desde la medianoche (o None)."""
+    t = str(txt or "").strip().lower().replace("hs", "").replace("h", ":").strip().rstrip(":")
+    m = re.fullmatch(r"(\d{1,2})(?:\s*[:.,\s]\s*(\d{1,2}))?", t) or re.fullmatch(r"(\d{1,2})(\d{2})", t)
+    if not m:
+        return None
+    h, mi = int(m.group(1)), int(m.group(2) or 0)
+    if h > 23 or mi > 59:
+        return None
+    return h * 60 + mi
 
 
 class PlanVentana:
@@ -4761,11 +4787,39 @@ class PlanVentana:
         """Horarios fijos de hoy (barras corridas con el mouse): {clave: 'HH:MM'}."""
         return self.app.diario.get(date.today().isoformat(), {}).get("fijas", {})
 
-    def fijar(self, key, minutos):
+    def horas_de(self, key):
+        """(empieza, termina) fijados a mano para hoy, como 'HH:MM' o None."""
+        v = self.fijas_t().get(key)
+        if isinstance(v, dict):
+            return v.get("ini"), v.get("fin")
+        return v, None
+
+    def poner_horas(self, key, ini, fin):
+        """Guarda la hora de comienzo y/o de fin de una tarea (None = automática)."""
         dia = self.app.diario.setdefault(date.today().isoformat(), {"items": []})
         fj = dict(dia.get("fijas") or {})
+        if ini is None and fin is None:
+            fj.pop(key, None)
+        elif fin is None:
+            fj[key] = ini
+        else:
+            fj[key] = {k: v for k, v in (("ini", ini), ("fin", fin)) if v}
+        if fj:
+            dia["fijas"] = fj
+        else:
+            dia.pop("fijas", None)
+        self.guardar()
+
+    def fijar(self, key, minutos, f=None):
+        dia = self.app.diario.setdefault(date.today().isoformat(), {"items": []})
+        fj = dict(dia.get("fijas") or {})
+        ini_v, fin_v = self.horas_de(key)
         if minutos is None:
             fj.pop(key, None)
+        elif fin_v and f is not None:   # tenía hora de fin: se corre todo junto
+            delta = minutos - f["ini"]
+            fin_n = hhmm(hora_a_min(fin_v) + delta)
+            fj[key] = {"ini": hhmm(minutos), "fin": fin_n} if ini_v else {"fin": fin_n}
         else:
             fj[key] = hhmm(minutos)
         if fj:
@@ -5242,8 +5296,10 @@ class PlanVentana:
                 c.create_rectangle(x1, y1, x2, y2, outline=cb, fill=cf, width=2, dash=(2, 3))
                 c.create_text((x1 + x2) / 2, (y1 + y2) / 2 - 6, text=x.get("texto", "Pausa"),
                               fill=ct, font=(FUENTE, 11, "italic"))
-                c.create_text((x1 + x2) / 2, y2 - 10, fill=GRIS, font=(FUENTE, 7),
-                              text=f"{fmt_horas(f['dur'])} · {hhmm(f['ini'])}")
+                c.create_text((x1 + x2) / 2, y2 - 10, fill=NARANJA if f.get("corrida") else GRIS,
+                              font=(FUENTE, 7),
+                              text=f"{fmt_horas(f['dur'])} · " + ("⚠ " if f.get("corrida") else "")
+                              + hhmm(f["ini"]))
                 self.zonas.append((x1, y1, x2, y2, f["key"]))
                 continue
             hecha = x.get("hecha")
@@ -5251,9 +5307,11 @@ class PlanVentana:
             self.marco(c, x1, y1, x2, y2, self.tipo_de(x), col)
             c.create_text((x1 + x2) / 2, (y1 + y2) / 2 - 4, text=x.get("sigla") or "?",
                           fill=GRIS if hecha else "white", font=(FUENTE, 17, "bold"))
-            c.create_text((x1 + x2) / 2, y2 - 9, fill=GRIS, font=(FUENTE, 7),
+            c.create_text((x1 + x2) / 2, y2 - 9, fill=NARANJA if f.get("corrida") else GRIS,
+                          font=(FUENTE, 7),
                           text=fmt_horas(f["dur"]) + (f"  ·  parte {f['n_parte']}/{f['partes']}"
-                                                      if f.get("partes") else ""))
+                                                      if f.get("partes") else "")
+                          + (f"  ·  ⚠ {hhmm(f['ini'])}" if f.get("corrida") else ""))
             av = int(x.get("avance") or 0)
             if av and not hecha:   # barrita de avance abajo
                 c.create_line(x1 + 8, y2 - 3, x2 - 8, y2 - 3, fill=mezclar(col, BG, 0.6),
@@ -5278,7 +5336,7 @@ class PlanVentana:
         c = self.lienzo
         ancho = max(500, c.winfo_width())
         cols = [("#", 26), ("Sigla", 56), ("Tipo", 40), ("Tarea", 170), ("I", 22), ("U", 22),
-                ("Valor", 40), ("Dur.", 62), ("F/L", 40), ("Horario", 86)]
+                ("Valor", 40), ("Dur.", 62), ("F/L", 40), ("Horario", 96)]
         colx = {}
         xx = 10
         for nombre, w in cols:
@@ -5376,8 +5434,9 @@ class PlanVentana:
                 c.create_text(colx["Dur."] + 3, yc, anchor="w", fill=ct,
                               text=fmt_horas(f["dur"]), font=(FUENTE, 9))
                 c.create_text(colx["Horario"] + 3, yc, anchor="w",
-                              fill=ROJO if f.get("tarde") else ct,
-                              text=f"{hhmm(f['ini'])}–{hhmm(f['fin'])}", font=(FUENTE, 9))
+                              fill=ROJO if f.get("tarde") else NARANJA if f.get("corrida") else ct,
+                              text=("⚠" if f.get("corrida") else "")
+                              + f"{hhmm(f['ini'])}–{hhmm(f['fin'])}", font=(FUENTE, 9))
                 if f.get("libre"):
                     c.create_rectangle(X(f["ini"]), yc - 8, X(f["fin"]), yc + 8, outline=cb,
                                        dash=(3, 3))
@@ -5408,7 +5467,7 @@ class PlanVentana:
                     str(x.get("urg") or 2), str(f["valor"]),
                     fmt_horas(f["dur"]) + (" ↦" if f.get("elastica") else ""),
                     "LIBRE" if x.get("libre") else "fija",
-                    f"{hhmm(f['ini'])}–{hhmm(f['fin'])}"]
+                    ("⚠" if f.get("corrida") else "") + f"{hhmm(f['ini'])}–{hhmm(f['fin'])}"]
             xx = x_tabla
             for (nombre, w), v in zip(cols, vals):
                 if nombre == "Tarea":
@@ -5594,11 +5653,19 @@ class PlanVentana:
                 "Arrastrá la barra para fijarla a otra hora · clic derecho → volver al horario "
                 "automático"))
             return
-        if f.get("corrida"):
+        if f.get("corrida") and f.get("pausa"):
             self.pie.configure(fg=NARANJA, text=(
-                f"{x.get('sigla')}: la fijaste a las {hhmm(f['ini'] - f['corrida'])}, pero se "
-                f"corre a las {hhmm(f['ini'])} por lo que tiene que terminar antes "
-                "(dependencias o la barra anterior)."))
+                f"⚠ {x.get('texto', 'Pausa')}: la pusiste a las {hhmm(f['ini'] - f['corrida'])}, "
+                f"pero queda a las {hhmm(f['ini'])} ({fmt_min(f['corrida'])} tarde) porque lo de "
+                "antes no termina. Tildá «corta la tarea en curso» para que empiece en punto."))
+            return
+        if f.get("corrida"):
+            pedido = (f"que termine a las {hhmm(f['fin_tarea'] - f['corrida'])}"
+                      if f.get("solo_fin") else f"a las {hhmm(f['ini'] - f['corrida'])}")
+            self.pie.configure(fg=NARANJA, text=(
+                f"⚠ {x.get('sigla')}: la fijaste {pedido}, pero se corre "
+                f"{fmt_min(f['corrida'])}: {hhmm(f['ini'])}–{hhmm(f['fin_tarea'])}, por lo que "
+                "tiene que terminar antes (dependencias o la barra anterior)."))
             return
         if f.get("hito"):
             self.pie.configure(text=f"◆ {x.get('texto', 'Hito')}  a las {hhmm(f['ini'])}"
@@ -5718,10 +5785,14 @@ class PlanVentana:
             return
         if a["mov"] and a.get("modo") == "correr":
             if abs(a["valor"] - a["f"]["ini"]) >= 5:   # un toquecito sin querer no la fija
-                self.fijar(a["f"]["key"], a["valor"])
+                self.fijar(a["f"]["key"], a["valor"], a["f"])
         elif a["mov"] and a.get("modo") == "estirar":
-            a["f"]["it"]["obj"]["dur"] = a["valor"]
-            self.guardar()
+            if self.horas_de(a["f"]["key"])[1]:   # con hora de fin: se corre el fin
+                self.poner_horas(a["f"]["key"], hhmm(a["f"]["ini"]),
+                                 hhmm(a["f"]["ini"] + a["valor"]))
+            else:
+                a["f"]["it"]["obj"]["dur"] = a["valor"]
+                self.guardar()
         elif a.get("modo"):
             return
         elif a["mov"]:
@@ -5957,8 +6028,20 @@ class PlanVentana:
 
         # dependencias
         otros = [o for o in self.items() if o["key"] != it["key"]]
+        h_ini0, h_fin0 = self.horas_de(it["key"])
+        a.lbl(d, "Empieza a las").grid(row=8, column=0, sticky="w", pady=(6, 0))
+        fh = tk.Frame(d, bg=BG)
+        fh.grid(row=8, column=1, columnspan=3, sticky="w", pady=(6, 0))
+        e_hi = a.ent(fh, h_ini0 or "", 6)
+        e_hi.pack(side="left", ipady=2)
+        a.lbl(fh, "   termina a las ").pack(side="left")
+        e_hf = a.ent(fh, h_fin0 or "", 6)
+        e_hf.pack(side="left", ipady=2)
+        tk.Label(d, text="vacío = automático · con las dos, dura lo que hay entre medio · "
+                         "solo el fin: se arma para atrás", bg=BG, fg=GRIS, font=(FUENTE, 7)
+                 ).grid(row=9, column=0, columnspan=4, sticky="w")
         tk.Label(d, text="Depende de", bg=BG, fg="white", font=(FUENTE, 9, "bold")).grid(
-            row=8, column=0, columnspan=4, sticky="w", pady=(10, 2))
+            row=10, column=0, columnspan=4, sticky="w", pady=(10, 2))
         actuales = {dd["key"]: dd.get("modo", "fin") for dd in x.get("deps") or []}
         opciones = {"—": None, "empieza después de": "fin", "empieza junto con": "junto",
                     "termina cuando empieza": "hasta"}
@@ -5977,13 +6060,13 @@ class PlanVentana:
                                         ["—", "termina cuando empieza"]))
             omd.configure(bg=BG3, fg="white", relief="flat", highlightthickness=0,
                           font=(FUENTE, 8), width=19)
-            omd.grid(row=9 + n, column=0, columnspan=2, sticky="w", pady=1)
+            omd.grid(row=11 + n, column=0, columnspan=2, sticky="w", pady=1)
             tk.Label(d, text=txt, bg=BG, fg=col, font=(FUENTE, 9), anchor="w").grid(
-                row=9 + n, column=2, columnspan=2, sticky="w", padx=4)
+                row=11 + n, column=2, columnspan=2, sticky="w", padx=4)
             v_deps.append((v, k))
         if not otros:
             a.lbl(d, "(agregá más tareas al plan para encadenarlas)").grid(
-                row=9, column=0, columnspan=4, sticky="w")
+                row=11, column=0, columnspan=4, sticky="w")
 
         def guardar(ev=None):
             try:
@@ -5998,6 +6081,23 @@ class PlanVentana:
                 su = None if su == "" else max(0, int(float(su)))
             except ValueError:
                 su = None
+            horas = []
+            for e_h, nom in ((e_hi, "comienzo"), (e_hf, "fin")):
+                t = e_h.get().strip()
+                if not t:
+                    horas.append(None)
+                    continue
+                m_ = hora_a_min(t)
+                if m_ is None:
+                    messagebox.showerror("Hora", f"No entiendo la hora de {nom}.\n"
+                                         "Poné, por ejemplo: 13:00 · 13.30 · 9", parent=d)
+                    return
+                horas.append(hhmm(m_))
+            if all(horas) and hora_a_min(horas[1]) <= hora_a_min(horas[0]):
+                messagebox.showerror("Hora", "La hora de fin tiene que ser después de la de "
+                                     "comienzo.", parent=d)
+                return
+            cambio_horas = tuple(horas) != (h_ini0, h_fin0)
             x["sigla"] = (e_sig.get().strip() or sigla_auto(x["texto"]))[:6].upper()
             if v_tipo.get() in nombres[1:]:
                 x["tipo"] = v_tipo.get()
@@ -6018,9 +6118,12 @@ class PlanVentana:
                 primero = next(dd for dd in x["deps"] if dd["modo"] == "hasta")
                 x["deps"] = [dd for dd in x["deps"] if dd["modo"] != "hasta" or dd is primero]
             d.destroy()
-            self.guardar()
+            if cambio_horas:
+                self.poner_horas(it["key"], *horas)   # también guarda
+            else:
+                self.guardar()
         fb = tk.Frame(d, bg=BG)
-        fb.grid(row=10 + len(otros), column=0, columnspan=4, sticky="e", pady=(12, 0))
+        fb.grid(row=12 + len(otros), column=0, columnspan=4, sticky="e", pady=(12, 0))
         a.boton(fb, "Guardar", guardar, bg="#245c34", hover="#2f7a45").pack(side="right")
         a.boton(fb, "Cancelar", d.destroy, bg=BG3).pack(side="right", padx=6)
         d.bind("<Return>", guardar)
