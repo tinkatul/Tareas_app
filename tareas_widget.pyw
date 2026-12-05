@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v68"
+VERSION = "2026-12-05 v69"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -5838,9 +5838,10 @@ class PlanVentana:
                                       width=2, arrow="last", arrowshape=(8, 10, 3))
         # fondo suave: lo que ya pasó (hasta ahora), de arriba hasta el hito
         if ahora > t0:
+            # hasta la línea del hito (sin entrar en su fila); sin hito, todas las filas
             n_h = next((n for n, r in enumerate(renglones) if r and r.get("hito")),
-                       len(renglones) - 1)
-            fondo = c.create_rectangle(x_gantt, y0, X(min(ahora, t1)), y0 + fila_h * (n_h + 1),
+                       len(renglones))
+            fondo = c.create_rectangle(x_gantt, y0, X(min(ahora, t1)), y0 + fila_h * n_h,
                                        fill="#1b2a21", outline="")
             c.tag_lower(fondo)
         c.configure(scrollregion=(0, 0, ancho, y0 + fila_h * (len(renglones) + 1)))
