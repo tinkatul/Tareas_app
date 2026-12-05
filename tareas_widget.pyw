@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v74"
+VERSION = "2026-12-05 v75"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -72,7 +72,8 @@ CLAVES_DRIVE_CFG = ("categorias", "plan", "plan_guardados", "diario_color", "avi
                     "aviso_def")
 # ajustes que son de cada computadora (no se comparten)
 CLAVES_LOCALES = ("x", "y", "w", "timer_estado", "timer_ultimo", "diario_colapsado",
-                  "cats_colapsadas", "ajustes_alto", "plan_geo", "plan_vista")
+                  "cats_colapsadas", "ajustes_alto", "plan_geo", "plan_vista",
+                  "alarma_pos")
 PUERTO_INSTANCIA = 47631
 INICIO_MIN = "--min" in sys.argv
 
@@ -3127,13 +3128,63 @@ class App:
 
     def apilar_toasts(self):
         self.toasts = [tw for tw in self.toasts if tw.winfo_exists()]
-        sw = self.root.winfo_screenwidth()
-        y = self.root.winfo_screenheight() - 60
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        y = sh - 60
         for tw in reversed(self.toasts):
             tw.update_idletasks()
             w, h = max(340, tw.winfo_reqwidth()), tw.winfo_reqheight()
+            if not getattr(tw, "arrastrable", False):
+                self.hacer_arrastrable(tw)
+                pos = self.cfg.get("alarma_pos")
+                if str(getattr(tw, "tid", "")).startswith("cuenta") and pos:
+                    # el cartel de alarma vuelve a donde lo dejaste la última vez
+                    tw.movido = True
+                    px = min(max(0, int(pos[0])), sw - 80)
+                    py = min(max(0, int(pos[1])), sh - 60)
+                    tw.geometry(f"{w}x{h}+{px}+{py}")
+            if getattr(tw, "movido", False):
+                continue   # lo moviste con el mouse: queda donde lo pusiste
             y -= h + 10
             tw.geometry(f"{w}x{h}+{sw - w - 16}+{y}")
+
+    def hacer_arrastrable(self, tw):
+        """Los carteles se pueden mover arrastrándolos (de cualquier parte que no sea un botón)."""
+        tw.arrastrable = True
+        ini = {}
+
+        def apretar(e):
+            ini.update(x=e.x_root, y=e.y_root, wx=tw.winfo_x(), wy=tw.winfo_y())
+
+        def mover(e):
+            if not ini:
+                return
+            tw.movido = True
+            ini["px"] = ini["wx"] + e.x_root - ini["x"]
+            ini["py"] = ini["wy"] + e.y_root - ini["y"]
+            tw.geometry(f"+{ini['px']}+{ini['py']}")
+
+        def soltar(e):
+            if ini.get("px") is not None:
+                if str(getattr(tw, "tid", "")).startswith("cuenta"):
+                    self.cfg["alarma_pos"] = [ini["px"], ini["py"]]
+                    self.guardar_config()
+                self.apilar_toasts()   # los demás se reacomodan sin él
+            ini.clear()
+
+        def todos(w):
+            yield w
+            for h in w.winfo_children():
+                yield from todos(h)
+        for w in todos(tw):
+            if w.bind("<Button-1>"):   # es un botón: no se toca
+                continue
+            w.bind("<Button-1>", apretar, add="+")
+            w.bind("<B1-Motion>", mover, add="+")
+            w.bind("<ButtonRelease-1>", soltar, add="+")
+            try:
+                w.configure(cursor="fleur")
+            except tk.TclError:
+                pass
 
     # ------------------------------------------------------
     # ALARMAS DEL PLAN (antes de un traslado o de un hito)
