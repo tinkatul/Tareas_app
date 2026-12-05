@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v73"
+VERSION = "2026-12-05 v74"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -1164,6 +1164,7 @@ class App:
         self.cuentas_avisadas = set()
         self.cuentas_posponer = {}
         self.cuentas_ocultas = set()
+        self.cuentas_listas = set()   # alarmas a las que se les dio "Listo"
         self.ui_cuenta = None
         self._tick_cuenta = None
 
@@ -3185,6 +3186,7 @@ class App:
                 # se movió para más tarde (se reorganizó): la alarma vuelve a quedar armada
                 self.cuentas_avisadas.discard(id_av)
                 self.cuentas_ocultas.discard(id_av)
+                self.cuentas_listas.discard(id_av)
         cuentas.sort(key=lambda c: c["cuando"])
         self.cuentas = cuentas
         self.pintar_cuenta()
@@ -3229,6 +3231,9 @@ class App:
         def tic(n=0):
             if not tw.winfo_exists():
                 return
+            if (date.today().isoformat(), c["key"]) in self.cuentas_listas:
+                cerrar()
+                return
             # sigue al plan: si cambiaste la hora del traslado, el cartel se actualiza
             act = next((x for x in self.cuentas if x["key"] == c["key"]), None)
             if act:
@@ -3242,6 +3247,8 @@ class App:
                                   f"{c['cuando']:%H:%M}")
             if n % 2 == 0:   # que no lo tape la ventana del plan (también va arriba de todo)
                 try:
+                    # en Windows, sacar y volver a poner "siempre arriba" lo trae adelante
+                    tw.attributes("-topmost", False)
                     tw.attributes("-topmost", True)
                     tw.lift()
                 except tk.TclError:
@@ -3249,7 +3256,8 @@ class App:
             reloj.configure(text="¡Ahora!" if rest <= 0 else "faltan " + fmt_reloj(math.ceil(rest)),
                             fg=ROJO if rest <= 120 else NARANJA)
             tw.after(500, lambda: tic(n + 1))
-        self.boton(fb, "Listo", cerrar, bg="#245c34", hover="#2f7a45", tam=9).pack(side="left")
+        self.boton(fb, "Listo", lambda: self.cuenta_lista(c["key"]), bg="#245c34",
+                   hover="#2f7a45", tam=9).pack(side="left")
         self.boton(fb, "Avisame en 5 min", lambda: posponer(5), bg=BG3,
                    tam=9).pack(side="left", padx=4)
         self.boton(fb, "Ver plan", lambda: (self.abrir_plan(), cerrar()), bg=BG3,
@@ -3258,6 +3266,42 @@ class App:
         self.apilar_toasts()
         tic()
 
+    def cuenta_lista(self, key):
+        """«Listo» en el cartel: se cierra y deja de mostrarse la franja en el plan."""
+        self.cuentas_listas.add((date.today().isoformat(), key))
+        for tw in self.toasts:
+            if getattr(tw, "tid", None) == "cuenta" + key and tw.winfo_exists():
+                tw.destroy()
+        self.apilar_toasts()
+        self.franja_plan()
+
+    def franja_plan(self):
+        """En la ventana del plan, franja naranja con la cuenta mientras la alarma está activa."""
+        pw = getattr(self, "plan_win", None)
+        try:
+            if not pw or not pw.top.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        hoy = date.today().isoformat()
+        ahora = datetime.now()
+        c = next((c for c in self.cuentas
+                  if (hoy, c["key"]) not in self.cuentas_listas
+                  and ahora >= c["cuando"] - timedelta(minutes=c["aviso"])), None)
+        if not c:
+            if pw.f_cuenta.winfo_ismapped():
+                pw.f_cuenta.pack_forget()
+            return
+        rest = (c["cuando"] - ahora).total_seconds()
+        col = ROJO if rest <= 120 else NARANJA
+        pw.f_cuenta.configure(bg=col)
+        pw.l_cuenta.configure(bg=col, text=(
+            f"{self.BELL}  {c['icono']} {c['texto']} a las {c['cuando']:%H:%M}   ·   "
+            + ("¡Ahora!" if rest <= 0 else "faltan " + fmt_reloj(math.ceil(rest)))))
+        pw.b_cuenta.bind("<Button-1>", lambda e, k=c["key"]: self.cuenta_lista(k))
+        if not pw.f_cuenta.winfo_ismapped():
+            pw.f_cuenta.pack(fill="x", before=pw.cuerpo_p)
+
     def sonar_alarma(self):
         """Pitidos fuertes (no depende del sonido de notificaciones de Windows)."""
         if not winsound:
@@ -3265,6 +3309,7 @@ class App:
 
         def tarea():
             try:
+                winsound.PlaySound("SystemExclamation", winsound.SND_ALIAS)
                 for _ in range(3):
                     for fr in (880, 1175, 1480):
                         winsound.Beep(fr, 160)
@@ -3280,11 +3325,15 @@ class App:
         """Franja con la cuenta regresiva hasta el próximo traslado / hito con alarma."""
         hoy = date.today().isoformat()
         c = next((c for c in self.cuentas if (hoy, c["key"]) not in self.cuentas_ocultas), None)
+        if self._tick_cuenta:
+            self.root.after_cancel(self._tick_cuenta)
+            self._tick_cuenta = None
         if not c:
             if self.ui_cuenta:
                 self.ui_cuenta["frame"].destroy()
                 self.ui_cuenta = None
                 self.ajustar()
+            self.tic_cuenta()   # la franja del plan sigue aunque la del widget esté oculta
             return
         if not self.ui_cuenta:
             frame = tk.Frame(self.win, bg=BG)
@@ -3316,8 +3365,16 @@ class App:
 
     def tic_cuenta(self):
         self._tick_cuenta = None
+        try:
+            self.franja_plan()
+        except tk.TclError:
+            pass
         ui = self.ui_cuenta
         if not ui:
+            if self.cuentas:
+                self._tick_cuenta = self.root.after(500, self.tic_cuenta)
+            else:
+                self.franja_plan()
             return
         c = ui["c"]
         rest = (c["cuando"] - datetime.now()).total_seconds()
@@ -4763,6 +4820,15 @@ class PlanVentana:
 
         cuerpo = tk.Frame(self.top, bg=BG)
         cuerpo.pack(fill="both", expand=True)
+        # franja de alarma (traslado / hito cerca): aunque el plan tape el cartel, se ve acá
+        self.cuerpo_p = cuerpo
+        self.f_cuenta = tk.Frame(self.top, bg=NARANJA, padx=10, pady=4)
+        self.l_cuenta = tk.Label(self.f_cuenta, text="", bg=NARANJA, fg="#111111",
+                                 font=(FUENTE, 12, "bold"), anchor="w")
+        self.l_cuenta.pack(side="left", fill="x", expand=True)
+        self.b_cuenta = a.boton(self.f_cuenta, "Listo", lambda: None, bg="#245c34",
+                                hover="#2f7a45", tam=9)
+        self.b_cuenta.pack(side="right")
         self.ref = tk.Frame(cuerpo, bg=BG2, width=230)
         self.ref_lienzo = tk.Canvas(self.ref, bg=BG2, highlightthickness=0, width=230)
         self.ref_lienzo.pack(fill="both", expand=True)
