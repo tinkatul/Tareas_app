@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v58"
+VERSION = "2026-12-05 v59"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -5066,10 +5066,10 @@ class PlanVentana:
         nueva = p is None
         if nueva:
             ahora = datetime.now()
-            ahora_5 = ahora.hour * 60 + ahora.minute // 5 * 5
+            ahora_5 = (ahora.hour * 60 + ahora.minute + 2) // 5 * 5   # termina ahora
             p = ({"texto": "Traslado", "dur": 30, "clase": "traslado"} if clase == "traslado"
                  else {"texto": "Tarea espontánea", "dur": 15, "clase": "espontanea",
-                       "hora": f"{ahora_5 // 60:02d}:{ahora_5 % 60:02d}", "corta": True}
+                       "hora": hhmm(ahora_5 - 15), "corta": True}
                  if clase == "espontanea" else {"texto": "Pausa", "dur": 15})
         tras = p.get("clase") == "traslado"
         espo = p.get("clase") == "espontanea"
@@ -5105,11 +5105,11 @@ class PlanVentana:
                                             v_corta.set(True) if v == "Almuerzo" else None),
                     bg=BG3, tam=8).pack(side="left", padx=(0, 3))
         a.lbl(d, "Duración").grid(row=2, column=0, sticky="w")
-        e_d = a.ent(d, fmt_horas(p.get("dur") or 15).replace(" h", ""), 8)
-        e_d.grid(row=2, column=1, sticky="w", ipady=2)
         fd = tk.Frame(d, bg=BG)
-        fd.grid(row=2, column=2, columnspan=2, sticky="w", padx=(4, 0))
-        a.lbl(fd, "h ").pack(side="left")
+        fd.grid(row=2, column=1, columnspan=3, sticky="w")
+        e_d = a.ent(fd, fmt_horas(p.get("dur") or 15).replace(" h", ""), 8)
+        e_d.pack(side="left", ipady=2)
+        a.lbl(fd, " h  ").pack(side="left")
         for txt in ("1/4", "1/2", "3/4", "1"):
             a.boton(fd, txt, lambda v=txt: (e_d.delete(0, "end"), e_d.insert(0, v)),
                     bg=BG3, tam=8).pack(side="left", padx=(0, 3))
@@ -5120,19 +5120,60 @@ class PlanVentana:
                   activeforeground="white", font=(FUENTE, 9))
         tk.Radiobutton(d, text="A las", variable=v_cuando, value="hora", **rb).grid(
             row=4, column=0, sticky="w")
-        e_h = a.ent(d, p.get("hora") or "13:00", 6)
-        e_h.grid(row=4, column=1, sticky="w", ipady=2)
-        e_h.bind("<Key>", lambda ev: v_cuando.set("hora"))
+        fhr = tk.Frame(d, bg=BG)
+        fhr.grid(row=4, column=1, columnspan=3, sticky="w")
+        e_h = a.ent(fhr, p.get("hora") or "13:00", 6)
+        e_h.pack(side="left", ipady=2)
+        a.lbl(fhr, "  termina a las ").pack(side="left")
+        e_fin = a.ent(fhr, "", 6)
+        e_fin.pack(side="left", ipady=2)
+        # comienzo, fin y duración van juntos: lo último que tocaste (comienzo o fin) manda
+        ancla = ["fin" if espo and nueva else "ini"]
+        ocupado = [False]
+        v_h, v_fin, v_d = tk.StringVar(value=e_h.get()), tk.StringVar(), tk.StringVar(
+            value=e_d.get())
+        e_h.configure(textvariable=v_h)
+        e_fin.configure(textvariable=v_fin)
+        e_d.configure(textvariable=v_d)
+
+        def recalcular(origen):
+            if ocupado[0]:
+                return
+            if origen in ("ini", "fin"):
+                ancla[0] = origen
+                v_cuando.set("hora")
+            try:
+                du = parse_dur_plan(v_d.get())
+            except (ValueError, ZeroDivisionError):
+                return
+            ocupado[0] = True
+            try:
+                if ancla[0] == "fin":
+                    mf = hora_a_min(v_fin.get())
+                    if mf is not None and origen != "ini":
+                        v_h.set(hhmm(mf - du))
+                else:
+                    mi = hora_a_min(v_h.get())
+                    if mi is not None and origen != "fin":
+                        v_fin.set(hhmm(mi + du))
+            finally:
+                ocupado[0] = False
+        if espo and nueva:
+            v_fin.set(hhmm(ahora_5))
+        recalcular(None)
+        v_h.trace_add("write", lambda *_: recalcular("ini"))
+        v_fin.trace_add("write", lambda *_: recalcular("fin"))
+        v_d.trace_add("write", lambda *_: recalcular("dur"))
         v_corta = tk.BooleanVar(value=bool(p.get("corta")))
         tk.Checkbutton(d, text="Empezar en punto: si hay algo en curso,\n"
                                "se corta y sigue después",
                        variable=v_corta, command=lambda: v_cuando.set("hora"), bg=BG,
                        fg="#bbbbbb", selectcolor=BG3, activebackground=BG,
                        activeforeground="white", font=(FUENTE, 8), justify="left").grid(
-            row=4, column=2, columnspan=2, sticky="w", padx=4)
+            row=5, column=1, columnspan=3, sticky="w", pady=(2, 4))
         if tareas:
             tk.Radiobutton(d, text="Después de", variable=v_cuando, value="despues", **rb).grid(
-                row=5, column=0, sticky="w")
+                row=6, column=0, sticky="w")
             act = next((e for i, e in zip(tareas, etiquetas) if i["key"] == p.get("despues")),
                        etiquetas[0])
             v_tarea = tk.StringVar(value=act)
@@ -5141,17 +5182,17 @@ class PlanVentana:
             om = tk.OptionMenu(d, v_tarea, *etiquetas)
             om.configure(bg=BG3, fg="white", relief="flat", highlightthickness=0,
                          font=(FUENTE, 9))
-            om.grid(row=5, column=1, columnspan=3, sticky="w")
+            om.grid(row=6, column=1, columnspan=3, sticky="w")
         if hitos:
             tk.Radiobutton(d, text="Antes de", variable=v_cuando, value="hito", **rb).grid(
-                row=6, column=0, sticky="w")
+                row=7, column=0, sticky="w")
             v_hito = tk.StringVar(value=et_hitos[hitos.index(h_act)] if h_act is not None
                                   else et_hitos[-1])
             v_hito.trace_add("write", lambda *_: v_cuando.set("hito"))
             omh = tk.OptionMenu(d, v_hito, *et_hitos)
             omh.configure(bg=BG3, fg="#F2CC60", relief="flat", highlightthickness=0,
                           font=(FUENTE, 9))
-            omh.grid(row=6, column=1, columnspan=3, sticky="w")
+            omh.grid(row=7, column=1, columnspan=3, sticky="w")
 
         def guardar(ev=None):
             try:
@@ -5200,7 +5241,7 @@ class PlanVentana:
             d.destroy()
             self.guardar()
         fb = tk.Frame(d, bg=BG)
-        fb.grid(row=7, column=0, columnspan=4, sticky="ew", pady=(14, 0))
+        fb.grid(row=8, column=0, columnspan=4, sticky="ew", pady=(14, 0))
         a.boton(fb, "Guardar", guardar, bg="#245c34", hover="#2f7a45").pack(side="right")
         a.boton(fb, "Cancelar", d.destroy, bg=BG3).pack(side="right", padx=6)
         if not nueva:
