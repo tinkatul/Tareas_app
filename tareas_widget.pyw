@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v69"
+VERSION = "2026-12-05 v70"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -3644,7 +3644,7 @@ TIPOS_DEF = [{"nombre": "Traslado", "marco": "punteado"},
              {"nombre": "Estudio", "marco": "doble"},
              {"nombre": "Organización", "marco": "carpeta"},
              {"nombre": "Relajación / esparcimiento", "marco": "redondo"}]
-PLAN_DEF = {"inicio": "09:00", "imprevistos": 30, "setup": 5, "preparacion": 15,
+PLAN_DEF = {"inicio": "09:00", "imprevistos": 30, "imprev_pct": 10, "setup": 5, "preparacion": 15,
             "tipos": TIPOS_DEF, "agrupar": False}
 
 
@@ -3713,7 +3713,15 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
         f = escala.get(it["key"])
         return d if f is None else max(5, int(round(d * f / 5)) * 5)
     setup_def = max(0, int(cfg_plan.get("setup") or 0))
-    imprev = max(0, int(cfg_plan.get("imprevistos") or 0))
+    # imprevistos: un % de cada tarea según su importancia (el % es para importancia 4;
+    # 3 → 3/4 de eso, 2 → la mitad, 1 → un cuarto)
+    try:
+        pct4 = max(0.0, float(cfg_plan.get("imprev_pct", 10) or 0))
+    except (TypeError, ValueError):
+        pct4 = 10.0
+
+    def imp_de(it, dur):
+        return dur * pct4 / 100 * int(it["obj"].get("imp") or 2) / 4
     claves = {it["key"] for it in items}
     total_dur = sum(dur_de(it) for it in items) or 1
 
@@ -3760,7 +3768,7 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
                 x = it["obj"]
                 dur = dur_de(it)
                 su = setup_def if x.get("setup") in (None, "") else int(x["setup"])
-                imp_t = imprev * dur / total_dur
+                imp_t = imp_de(it, dur)
                 fin = t
                 ini = fin - imp_t - dur
                 filas_b.append({"key": k, "it": it, "setup": su, "ini_setup": ini - su, "ini": ini,
@@ -3802,7 +3810,7 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
         elif T_fin is not None:
             T = T_fin - dur             # solo la hora de fin: se arma para atrás
         su = setup_de(x, False)
-        imp_t = imprev * dur / total_dur
+        imp_t = imp_de(it, dur)
         fila = {"key": k, "it": it, "setup": su, "ini_setup": T - su, "ini": T,
                 "fin_tarea": T + dur, "fin": T + dur + imp_t, "imprev": imp_t, "dur": dur,
                 "valor": int(x.get("imp") or 2) * int(x.get("urg") or 2), "orden": None,
@@ -3951,7 +3959,7 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
     # (lo hecho va primero, en su lugar; lo que está a medias termina después de esa hora)
     piso = hora_min({"hora": cfg_plan.get("desde")})
     cursor_antes = None
-    if piso is not None and piso > inicio:
+    if piso is not None:
         # lo hecho ya pasó: a la hora en que se tildó (si se sabe) o, si no, todo seguido
         # terminando a la hora desde la que se reorganizó. Nunca después de ahora.
         hoy_s = date.today().isoformat()
@@ -4034,7 +4042,7 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
                 su_ = setup_def if o_.get("setup") in (None, "") else int(o_["setup"])
                 if tras_pausa and o_.get("setup") in (None, ""):
                     su_ = 0
-                return cursor + su_ + dur_de(i) * (1 + imprev / total_dur) <= h_p + 0.5
+                return cursor + su_ + dur_de(i) + imp_de(i, dur_de(i)) <= h_p + 0.5
             cabe = [i for i in listos if entra(i)]
             if cabe:
                 listos = cabe
@@ -4115,7 +4123,7 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
         su = setup_def if x.get("setup") in (None, "") else int(x["setup"])
         if not filas or filas[-1].get("pausa"):  # después de una pausa no hace falta setup
             su = 0 if x.get("setup") in (None, "") else su
-        imp_t = imprev * dur / total_dur
+        imp_t = imp_de(it, dur)
         junto = [hechos[d["key"]] for d in deps(it) if d.get("modo") == "junto" and d["key"] in hechos]
         despues = [hechos[d["key"]] for d in deps(it) if d.get("modo") != "junto"
                    and d["key"] in hechos]
@@ -4244,7 +4252,8 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
             f["pasa_de"] = (g["it"]["obj"].get("texto") or "?", g["ini"])
     cursor = max([cursor] + [f["fin"] for f in filas])
     tareas_f = [f for f in filas if not f.get("pausa")]
-    info = {"inicio": inicio, "prep": prep, "fin": cursor, "imprev": imprev,
+    info = {"inicio": inicio, "prep": prep, "fin": cursor,
+            "imprev": sum(f.get("imprev") or 0 for f in filas if not f.get("pausa")),
             "setup": sum(f["setup"] for f in tareas_f), "tareas": sum(f["dur"] for f in tareas_f),
             "pausas": sum(f["dur"] for f in filas if f.get("pausa")
                           and f["it"]["obj"].get("clase") not in ("traslado", "libre", "espontanea")
@@ -4424,14 +4433,18 @@ class PlanVentana:
             tk.Label(campos, text=txt, bg=BG2, fg="#bbbbbb", font=(FUENTE, 9)).pack(side="left")
             e = tk.Entry(campos, width=ancho, bg=BG3, fg="white", insertbackground="white",
                          relief="flat", font=(FUENTE, 9), justify="center")
-            e.insert(0, str(a.cfg["plan"].get(clave, "")))
+            v0 = a.cfg["plan"].get(clave, PLAN_DEF.get(clave, ""))
+            e.insert(0, (f"{v0:g}" if isinstance(v0, float) else str(v0)))
             e.pack(side="left", padx=(3, 2), ipady=2)
             e.bind("<Return>", lambda ev: self.leer_campos())
             e.bind("<FocusOut>", lambda ev: self.leer_campos())
             self.entradas[clave] = e
+            lb = None
             if sufijo:
-                tk.Label(campos, text=sufijo, bg=BG2, fg=GRIS, font=(FUENTE, 8)).pack(side="left")
+                lb = tk.Label(campos, text=sufijo, bg=BG2, fg=GRIS, font=(FUENTE, 8))
+                lb.pack(side="left")
             tk.Label(campos, text="  ", bg=BG2).pack(side="left")
+            return lb
         campo("Arranque", "inicio", 6)
         a.boton(campos, "ahora", self.desde_ahora, bg=BG3, tam=8).pack(side="left", padx=(0, 10))
         self.b_reorg = a.boton(campos, "⟳ Reorganizar desde ahora", self.reorganizar, bg="#1f4f5c",
@@ -4453,7 +4466,7 @@ class PlanVentana:
                                        font=(FUENTE, 8))
         self.chk_auto.pack(side="left", padx=(0, 10), after=self.b_reorg)
         self.top.after(60000, self.cada_minuto)
-        campo("Imprevistos", "imprevistos", 4, "min")
+        self.lbl_imp = campo("Imprevistos", "imprev_pct", 4, "%")
         campo("Setup", "setup", 3, "min")
         campo("Preparación", "preparacion", 3, "min")
 
@@ -4568,7 +4581,7 @@ class PlanVentana:
         self.app.guardar_config()
 
     # ---------- planes guardados (3 lugares) ----------
-    CLAVES_GUARD = ("inicio", "imprevistos", "setup", "preparacion", "agrupar")
+    CLAVES_GUARD = ("inicio", "imprevistos", "imprev_pct", "setup", "preparacion", "agrupar")
 
     def guardados(self):
         g = self.app.cfg.get("plan_guardados")
@@ -4893,6 +4906,11 @@ class PlanVentana:
                     v = p.get("inicio", "09:00")
                 e.delete(0, "end")
                 e.insert(0, v)
+            elif k == "imprev_pct":   # admite decimales (7,5)
+                try:
+                    v = max(0.0, round(float(v.replace(",", ".") or 0), 2))
+                except ValueError:
+                    v = p.get(k, 10)
             else:
                 try:
                     v = max(0, int(float(v or 0)))
@@ -5379,6 +5397,8 @@ class PlanVentana:
             desde = hhmm(n_.hour * 60 + n_.minute)
         filas, info = calcular_plan_libre(items, dict(self.cfgp, desde=desde), self.pausas(),
                                           orden, self.hitos(), self.fijas_t())
+        if self.lbl_imp is not None:   # total de imprevistos, arriba al lado del %
+            self.lbl_imp.configure(text=f"%  = {fmt_min(info['imprev'])}")
         if self.cfgp.get("reorg_auto"):
             self.b_reorg.configure(text=f"⟳ Desde ahora: automático ({desde})")
             self.b_quitar.pack_forget()
