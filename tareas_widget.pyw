@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v70"
+VERSION = "2026-12-05 v71"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -5969,12 +5969,6 @@ class PlanVentana:
                    "porque espera a que termine lo de antes. Para que empiece en punto: doble "
                    "clic → tildá «Empezar en punto».")))
             return
-        if f.get("vencida") and not f.get("corrida"):
-            self.pie.configure(fg=NARANJA, text=(
-                f"⚠ {x.get('sigla')}: ya tendría que haber empezado (o terminado) y no está "
-                "tildada. Tildala si la hiciste, poné cuánto avanzaste (clic derecho → Avance) "
-                "o tocá «⟳ Reorganizar desde ahora»."))
-            return
         if f.get("corrida") and f.get("pasa_de"):
             nom_h, ini_h = f["pasa_de"]
             self.pie.configure(fg=NARANJA, text=(
@@ -6006,7 +6000,10 @@ class PlanVentana:
                                fg="#bbbbbb")
             return
         tipo = self.tipo_de(x)
-        self.pie.configure(text=(
+        venc = f.get("vencida") and not f.get("corrida")
+        self.pie.configure(fg=NARANJA if venc else "#bbbbbb", text=(
+            ("⚠ ya tendría que estar y no está tildada (tildala, clic derecho → Avance, "
+             "o ⟳ Reorganizar)   ·   " if venc else "") +
             f"{f['orden']}.  {x.get('sigla')} = {x['texto']}   ·   {fmt_horas(f['dur'])}   ·   "
             f"importancia {x.get('imp') or 2} × urgencia {x.get('urg') or 2} = {f['valor']}"
             + (f"   ·   {x['avance']}% hecho" if x.get("avance") and not x.get("hecha") else "")
@@ -6014,7 +6011,18 @@ class PlanVentana:
                if f.get("dur_orig") and f["dur_orig"] != f["dur"] else
                "   ·   duración LIBRE" if x.get("libre") else "")
             + (f"   ·   {tipo['nombre']}" if tipo else "")
+            + (f"   ·   imprevistos {fmt_min(f['imprev'])} ({self.pct_imprev(x)})"
+               if f.get("imprev", 0) >= 0.5 else "")
             + f"   ·   {hhmm(f['ini'])}–{hhmm(f['fin'])}"))
+
+    def pct_imprev(self, x):
+        """El % de imprevistos que le toca a la tarea según su importancia, como texto."""
+        try:
+            p4 = float(self.cfgp.get("imprev_pct", 10) or 0)
+        except (TypeError, ValueError):
+            p4 = 10.0
+        v = p4 * int(x.get("imp") or 2) / 4
+        return f"{v:g}".replace(".", ",") + " %"
 
     def barra_en(self, e, key):
         """'estirar' (borde derecho), 'correr' (sobre la barra) o None."""
