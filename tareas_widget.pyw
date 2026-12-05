@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v52"
+VERSION = "2026-12-05 v53"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -4118,11 +4118,13 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
     info = {"inicio": inicio, "prep": prep, "fin": cursor, "imprev": imprev,
             "setup": sum(f["setup"] for f in tareas_f), "tareas": sum(f["dur"] for f in tareas_f),
             "pausas": sum(f["dur"] for f in filas if f.get("pausa")
-                          and f["it"]["obj"].get("clase") not in ("traslado", "libre")
+                          and f["it"]["obj"].get("clase") not in ("traslado", "libre", "espontanea")
                           and not f.get("hito")),
             "libre": sum(f["dur"] for f in filas if f.get("libre")),
             "traslados": sum(f["dur"] for f in filas if f.get("pausa")
                              and f["it"]["obj"].get("clase") == "traslado"),
+            "espontaneas": sum(f["dur"] for f in filas if f.get("pausa")
+                               and f["it"]["obj"].get("clase") == "espontanea"),
             "n": len({f["it"]["key"] for f in tareas_f})}
     return filas, info
 
@@ -4181,6 +4183,8 @@ def colores_pausa(p):
     """(texto, borde, relleno, fondo ficha): gris para pausas, rojito suave para traslados."""
     if p.get("clase") == "traslado":
         return "#d9a3a3", "#a65e5e", "#5c3434", "#24191a"
+    if p.get("clase") == "espontanea":   # algo que surgió: rojo
+        return "#ff9b9b", "#d24a4a", "#8c2a2a", "#2c1515"
     if p.get("clase") == "libre":
         return "#6f6f6f", "#3e3e3e", "#1c1c1c", "#131313"
     if p.get("clase") == "hito":
@@ -4328,6 +4332,8 @@ class PlanVentana:
                 tam=9).pack(side="right", padx=(0, 6))
         a.boton(der, "+ Traslado", lambda: self.editar_pausa(clase="traslado"), bg="#6b3a3a",
                 hover="#8a4a4a", tam=9).pack(side="right", padx=(0, 6))
+        a.boton(der, "+ Surgió", lambda: self.editar_pausa(clase="espontanea"), bg="#8c2a2a",
+                hover="#a83636", tam=9).pack(side="right", padx=(0, 6))
         a.boton(der, "+ Tareas", self.elegir_tareas, bg="#245c34", hover="#2f7a45",
                 tam=9).pack(side="right", padx=6)
 
@@ -4928,11 +4934,17 @@ class PlanVentana:
         a = self.app
         nueva = p is None
         if nueva:
+            ahora = datetime.now()
+            ahora_5 = ahora.hour * 60 + ahora.minute // 5 * 5
             p = ({"texto": "Traslado", "dur": 30, "clase": "traslado"} if clase == "traslado"
-                 else {"texto": "Pausa", "dur": 15})
+                 else {"texto": "Tarea espontánea", "dur": 15, "clase": "espontanea",
+                       "hora": f"{ahora_5 // 60:02d}:{ahora_5 % 60:02d}", "corta": True}
+                 if clase == "espontanea" else {"texto": "Pausa", "dur": 15})
         tras = p.get("clase") == "traslado"
-        nom = "Traslado" if tras else "Pausa"
-        d = a.dialogo(("Nuevo traslado" if tras else "Nueva pausa") if nueva else nom)
+        espo = p.get("clase") == "espontanea"
+        nom = "Traslado" if tras else "Tarea espontánea" if espo else "Pausa"
+        d = a.dialogo(("Nuevo traslado" if tras else "Algo que surgió" if espo else "Nueva pausa")
+                      if nueva else nom)
         d.attributes("-topmost", True)
         d.transient(self.top)
         tareas = [i for i in self.items()]
@@ -4941,7 +4953,8 @@ class PlanVentana:
         et_hitos = [f"◆ {h.get('texto')} {h.get('hora')}" for h in hitos]
         h_act = None if nueva else self.hito_de(f"p{p.get('id')}")
         if nueva:
-            inicial = ("hito" if tras and hitos else "despues" if tareas else "hora")
+            inicial = ("hito" if tras and hitos else "hora" if espo
+                       else "despues" if tareas else "hora")
         else:
             inicial = ("hito" if h_act is not None else
                        "despues" if p.get("despues") and tareas else "hora")
@@ -4952,11 +4965,12 @@ class PlanVentana:
         fr = tk.Frame(d, bg=BG)
         fr.grid(row=1, column=1, columnspan=3, sticky="w", pady=(0, 6))
         for txt in (("Traslado", "Ida", "Vuelta", "Viaje") if tras else
+                    ("Tarea espontánea", "Imprevisto", "Llamada", "Consulta") if espo else
                     ("Pausa", "Almuerzo", "Descanso", "Mate")):
             # almuerzo va a una hora fija; las demás, inmediatamente después de una tarea
             a.boton(fr, txt, lambda v=txt: (e_n.delete(0, "end"), e_n.insert(0, v),
-                                            v_cuando.set("hora" if v == "Almuerzo" or not tareas
-                                                         else "despues"),
+                                            v_cuando.set("hora" if v == "Almuerzo" or espo
+                                                         or not tareas else "despues"),
                                             v_corta.set(True) if v == "Almuerzo" else None),
                     bg=BG3, tam=8).pack(side="left", padx=(0, 3))
         a.lbl(d, "Duración").grid(row=2, column=0, sticky="w")
@@ -5101,6 +5115,7 @@ class PlanVentana:
             f"{info['n']} tareas · {hechas} hechas · tareas {fmt_horas(info['tareas'])} · "
             + (f"pausas {fmt_horas(info['pausas'])} · " if info["pausas"] else "")
             + (f"traslados {fmt_horas(info['traslados'])} · " if info["traslados"] else "")
+            + (f"surgió {fmt_horas(info['espontaneas'])} · " if info["espontaneas"] else "")
             + (f"libre {fmt_horas(info['libre'])} · " if info["libre"] >= 1 else "") +
             f"setup {fmt_min(info['setup'])} · imprevistos {fmt_min(info['imprev'])} · "
             f"preparación {fmt_min(info['prep'])}   →   de {hhmm(info['inicio'])} a "
@@ -5749,7 +5764,8 @@ class PlanVentana:
             m.tk_popup(e.x_root, e.y_root)
             return
         if f.get("pausa"):
-            nom = "traslado" if x.get("clase") == "traslado" else "pausa"
+            nom = {"traslado": "traslado", "espontanea": "tarea espontánea"}.get(
+                x.get("clase"), "pausa")
             m.add_command(label=f"Editar {nom}…", command=lambda: self.editar_pausa(x))
             self.menu_hitos(m, f["key"])
             m.add_command(label=f"Eliminar {nom}", foreground=ROJO,
