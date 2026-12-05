@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v71"
+VERSION = "2026-12-05 v72"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -1159,6 +1159,13 @@ class App:
         self.timers = {}      # "general" / "tarea"
         self.ui_timers = {}
         self._tick_id = None
+        # alarmas antes de un traslado / hito del plan, con cuenta regresiva en el widget
+        self.cuentas = []
+        self.cuentas_avisadas = set()
+        self.cuentas_posponer = {}
+        self.cuentas_ocultas = set()
+        self.ui_cuenta = None
+        self._tick_cuenta = None
 
         # --- ventana "fantasma": es la que aparece en la barra de tareas ---
         self.root = tk.Tk()
@@ -3006,6 +3013,10 @@ class App:
             self.guardar_tareas()
         if hubo or self.ticks % 4 == 0:
             self.render()
+        try:
+            self.revisar_cuentas()
+        except Exception:
+            log_error("Alarmas del plan:\n" + traceback.format_exc())
         self.ticks += 1
         if self.cfg["gcal"]["activo"]:
             if self.ticks % max(1, int(self.cfg["gcal"]["minutos"]) * 4) == 0:
@@ -3122,6 +3133,171 @@ class App:
             w, h = max(340, tw.winfo_reqwidth()), tw.winfo_reqheight()
             y -= h + 10
             tw.geometry(f"{w}x{h}+{sw - w - 16}+{y}")
+
+    # ------------------------------------------------------
+    # ALARMAS DEL PLAN (antes de un traslado o de un hito)
+    # ------------------------------------------------------
+    def revisar_cuentas(self):
+        """Busca en el plan de hoy los traslados / hitos con alarma, avisa cuando llega el
+        momento y deja la cuenta regresiva del más próximo arriba en el widget."""
+        hoy = date.today()
+        pausas = self.diario.get(hoy.isoformat(), {}).get("pausas", [])
+        hitos = self.diario.get(hoy.isoformat(), {}).get("hitos", [])
+        if not any(o.get("aviso") for o in list(pausas) + list(hitos)):
+            self.cuentas = []
+            self.pintar_cuenta()
+            return
+        filas, _ = plan_hoy(self)
+        ahora = datetime.now()
+        cero = datetime.combine(hoy, time())
+        inis = {}
+        for f in filas:
+            k = f["it"]["key"]
+            if f["it"].get("clase") in ("p", "h"):
+                inis[k] = min(inis.get(k, f["ini"]), f["ini"])
+        cuentas = []
+        for k, ini in inis.items():
+            o = next(f["it"]["obj"] for f in filas if f["it"]["key"] == k)
+            try:
+                av = int(o.get("aviso") or 0)
+            except (TypeError, ValueError):
+                av = 0
+            if not av or o.get("hecha"):
+                continue
+            cuando = cero + timedelta(minutes=round(ini))
+            if cuando + timedelta(minutes=1) <= ahora:
+                continue   # ya pasó
+            c = {"key": k, "texto": o.get("texto") or ("Hito" if k[0] == "h" else "Traslado"),
+                 "icono": "◆" if k[0] == "h" else "🚗" if o.get("clase") == "traslado" else "⏰",
+                 "cuando": cuando, "aviso": av}
+            cuentas.append(c)
+            id_av = (hoy.isoformat(), k)
+            disparo = cuando - timedelta(minutes=av)
+            if ahora >= disparo:
+                pos = self.cuentas_posponer.get(id_av)
+                if id_av not in self.cuentas_avisadas:
+                    self.cuentas_avisadas.add(id_av)
+                    self.alarma_cuenta(c)
+                elif pos and ahora >= pos and ahora < cuando:
+                    self.cuentas_posponer.pop(id_av, None)
+                    self.alarma_cuenta(c)
+            elif ahora < disparo - timedelta(minutes=2):
+                # se movió para más tarde (se reorganizó): la alarma vuelve a quedar armada
+                self.cuentas_avisadas.discard(id_av)
+                self.cuentas_ocultas.discard(id_av)
+        cuentas.sort(key=lambda c: c["cuando"])
+        self.cuentas = cuentas
+        self.pintar_cuenta()
+
+    def alarma_cuenta(self, c):
+        """Suena y muestra un cartel que queda arriba con la cuenta regresiva."""
+        for tw in self.toasts:
+            if getattr(tw, "tid", None) == "cuenta" + c["key"]:
+                tw.destroy()
+        self.toasts = [tw for tw in self.toasts if tw.winfo_exists()]
+        if winsound:
+            def sonar3(n=3):
+                self.sonar()
+                if n > 1:
+                    self.root.after(900, lambda: sonar3(n - 1))
+            sonar3()
+        if self.cfg["mostrar_al_avisar"] and not self.visible:
+            self.mostrar()
+        self.parpadear(NARANJA, 8)
+        tw = tk.Toplevel(self.root, bg=NARANJA)
+        tw.tid = "cuenta" + c["key"]
+        tw.overrideredirect(True)
+        tw.attributes("-topmost", True)
+        caja = tk.Frame(tw, bg=BG2, padx=12, pady=10)
+        caja.pack(fill="both", expand=True, padx=(5, 1), pady=1)
+        tk.Label(caja, text=f"{self.BELL}  {c['icono']} {c['texto']} a las {c['cuando']:%H:%M}",
+                 bg=BG2, fg=NARANJA, font=(FUENTE, 10, "bold"), anchor="w").pack(fill="x")
+        reloj = tk.Label(caja, text="", bg=BG2, fg="white", font=("Consolas", 22, "bold"),
+                         anchor="w")
+        reloj.pack(fill="x", pady=(4, 2))
+        fb = tk.Frame(caja, bg=BG2)
+        fb.pack(fill="x", pady=(6, 0))
+
+        def cerrar():
+            if tw.winfo_exists():
+                tw.destroy()
+            self.apilar_toasts()
+
+        def posponer(m):
+            self.cuentas_posponer[(date.today().isoformat(), c["key"])] = (
+                datetime.now() + timedelta(minutes=m))
+            cerrar()
+
+        def tic():
+            if not tw.winfo_exists():
+                return
+            rest = (c["cuando"] - datetime.now()).total_seconds()
+            if rest <= -60:
+                cerrar()
+                return
+            reloj.configure(text="¡Ahora!" if rest <= 0 else "faltan " + fmt_reloj(math.ceil(rest)),
+                            fg=ROJO if rest <= 120 else NARANJA)
+            tw.after(500, tic)
+        tic()
+        self.boton(fb, "Listo", cerrar, bg="#245c34", hover="#2f7a45", tam=9).pack(side="left")
+        self.boton(fb, "Avisame en 5 min", lambda: posponer(5), bg=BG3,
+                   tam=9).pack(side="left", padx=4)
+        self.boton(fb, "Ver plan", lambda: (self.abrir_plan(), cerrar()), bg=BG3,
+                   tam=9).pack(side="left")
+        self.toasts.append(tw)
+        self.apilar_toasts()
+
+    def pintar_cuenta(self):
+        """Franja con la cuenta regresiva hasta el próximo traslado / hito con alarma."""
+        hoy = date.today().isoformat()
+        c = next((c for c in self.cuentas if (hoy, c["key"]) not in self.cuentas_ocultas), None)
+        if not c:
+            if self.ui_cuenta:
+                self.ui_cuenta["frame"].destroy()
+                self.ui_cuenta = None
+                self.ajustar()
+            return
+        if not self.ui_cuenta:
+            frame = tk.Frame(self.win, bg=BG)
+            frame.pack(fill="x", before=self.cuerpo)
+            fila = tk.Frame(frame, bg=BG, padx=8, pady=3)
+            fila.pack(fill="x")
+            reloj = tk.Label(fila, text="", bg=BG, fg="white", font=("Consolas", 13, "bold"),
+                             cursor="hand2", anchor="w")
+            reloj.pack(side="left")
+            cruz = self.boton(fila, "×", lambda: None, bg=BG, hover="#aa0000", tam=9)
+            cruz.pack(side="right")
+            txt = tk.Label(fila, text="", bg=BG, fg="#bbbbbb", font=(FUENTE, 9), anchor="w",
+                           cursor="hand2")
+            txt.pack(side="left", fill="x", expand=True, padx=8)
+            tk.Frame(frame, height=1, bg=DIV).pack(fill="x")
+            for w in (reloj, txt):
+                w.bind("<Button-1>", lambda e: self.abrir_plan())
+            self.ui_cuenta = {"frame": frame, "reloj": reloj, "txt": txt, "cruz": cruz}
+            self.ajustar()
+        ui = self.ui_cuenta
+        ui["c"] = c
+        ui["cruz"].bind("<Button-1>", lambda e, k=c["key"]: (
+            self.cuentas_ocultas.add((date.today().isoformat(), k)), self.pintar_cuenta()))
+        ui["txt"].configure(text=f"{c['icono']} {c['texto']} a las {c['cuando']:%H:%M}")
+        if self._tick_cuenta:
+            self.root.after_cancel(self._tick_cuenta)
+            self._tick_cuenta = None
+        self.tic_cuenta()
+
+    def tic_cuenta(self):
+        self._tick_cuenta = None
+        ui = self.ui_cuenta
+        if not ui:
+            return
+        c = ui["c"]
+        rest = (c["cuando"] - datetime.now()).total_seconds()
+        if rest <= 0:
+            ui["reloj"].configure(text="¡Ahora!", fg=ROJO)
+        else:
+            col = (ROJO if rest <= 120 else NARANJA if rest <= c["aviso"] * 60 else "white")
+            ui["reloj"].configure(text=fmt_reloj(math.ceil(rest)), fg=col)
+        self._tick_cuenta = self.root.after(500, self.tic_cuenta)
 
     # ------------------------------------------------------
     # TEMPORIZADOR
@@ -4383,6 +4559,38 @@ def hora_a_min(txt):
     return h * 60 + mi
 
 
+def items_plan(app):
+    """Lo que está en el plan de hoy: tareas del widget e ítems de la lista diaria."""
+    hoy = date.today().isoformat()
+    out = []
+    cats = app.cfg["categorias"]
+    for t in app.tareas:
+        if t.get("plan") == hoy:
+            out.append({"key": f"t{t['id']}", "obj": t, "clase": "t",
+                        "color": cats[t.get("cat", 0) % len(cats)]["color"]})
+    for it in app.diario.get(hoy, {}).get("items", []):
+        if it.get("plan") == hoy and not it.get("paso"):
+            out.append({"key": f"d{it['id']}", "obj": it, "clase": "d",
+                        "color": app.cfg.get("diario_color", COLOR_DIA)})
+    for x in out:
+        x["obj"].setdefault("sigla", sigla_auto(x["obj"]["texto"]))
+    return out
+
+
+def plan_hoy(app):
+    """El plan de hoy calculado igual que en la ventana del plan (aunque esté cerrada)."""
+    dia = app.diario.get(date.today().isoformat(), {})
+    cfgp = json.loads(json.dumps(PLAN_DEF))
+    cfgp.update(app.cfg.get("plan") or {})
+    desde = dia.get("desde")
+    if cfgp.get("reorg_auto"):
+        n_ = datetime.now()
+        desde = hhmm(n_.hour * 60 + n_.minute)
+    orden = dia.get("orden") if isinstance(dia.get("orden"), list) and dia.get("orden") else None
+    return calcular_plan_libre(items_plan(app), dict(cfgp, desde=desde), dia.get("pausas", []),
+                               orden, dia.get("hitos", []), dia.get("fijas", {}))
+
+
 class PlanVentana:
     W, H, GAP = 118, 62, 30   # fichas
 
@@ -4403,7 +4611,7 @@ class PlanVentana:
         self.top.geometry(geo)
         self.top.minsize(520, 300)
         self.top.protocol("WM_DELETE_WINDOW", self.cerrar)
-        self.top.bind("<Escape>", lambda e: self.cerrar())
+        self.top.bind("<Escape>", lambda e: self.borrar_medida() if self.medida else self.cerrar())
         # deshacer / rehacer (Ctrl+Z / Ctrl+Y)
         self.deshacer_pila, self.rehacer_pila, self.estado = [], [], None
         for sec in ("<Control-z>", "<Control-Z>"):
@@ -4546,6 +4754,11 @@ class PlanVentana:
         self.lienzo.bind("<Button-1>", self.clic)
         self.lienzo.bind("<B1-Motion>", self.arrastrar)
         self.lienzo.bind("<ButtonRelease-1>", self.soltar)
+        # medir: Ctrl+clic en un punto y Ctrl+clic en otro (o Ctrl+arrastrar)
+        self.lienzo.bind("<Control-Button-1>", self.medir_clic)
+        self.lienzo.bind("<Control-B1-Motion>", self.medir_arrastrar)
+        self.lienzo.bind("<Control-ButtonRelease-1>", lambda e: "break")
+        self.medida = None   # [minuto A, minuto B o None, y]
         self._arr = None
         self.zonas = []   # (x1, y1, x2, y2, key)
         self.cambiar_vista(a.cfg.get("plan_vista", "fichas"))
@@ -4812,21 +5025,7 @@ class PlanVentana:
         return self.app.cfg["plan"]
 
     def items(self):
-        a = self.app
-        hoy = date.today().isoformat()
-        out = []
-        cats = a.cfg["categorias"]
-        for t in a.tareas:
-            if t.get("plan") == hoy:
-                out.append({"key": f"t{t['id']}", "obj": t, "clase": "t",
-                            "color": cats[t.get("cat", 0) % len(cats)]["color"]})
-        for it in a.diario.get(hoy, {}).get("items", []):
-            if it.get("plan") == hoy and not it.get("paso"):
-                out.append({"key": f"d{it['id']}", "obj": it, "clase": "d",
-                            "color": a.cfg.get("diario_color", COLOR_DIA)})
-        for x in out:
-            x["obj"].setdefault("sigla", sigla_auto(x["obj"]["texto"]))
-        return out
+        return items_plan(self.app)
 
     def tipo_de(self, obj):
         return next((t for t in self.cfgp.get("tipos") or [] if t["nombre"] == obj.get("tipo")),
@@ -4835,6 +5034,10 @@ class PlanVentana:
     def guardar(self):
         self.app.guardar_tareas()
         self.app.render()   # redibuja también esta ventana
+        try:   # la cuenta regresiva del widget sigue al plan nuevo
+            self.app.revisar_cuentas()
+        except Exception:
+            log_error("Alarmas del plan:\n" + traceback.format_exc())
 
     # ---------- deshacer ----------
     def foto(self):
@@ -5040,6 +5243,37 @@ class PlanVentana:
         if h is not None:
             h.setdefault("antes", []).append(key)
 
+    def campo_aviso(self, d, valor, fila):
+        """Fila «Alarma: [10] min antes» de los diálogos de hito y pausa. Devuelve el Entry."""
+        a = self.app
+        a.lbl(d, "Alarma").grid(row=fila, column=0, sticky="w", pady=(8, 0))
+        fa = tk.Frame(d, bg=BG)
+        fa.grid(row=fila, column=1, columnspan=3, sticky="w", pady=(8, 0))
+        e = a.ent(fa, str(valor or ""), 5)
+        e.pack(side="left", ipady=2)
+        a.lbl(fa, " min antes  ").pack(side="left")
+        for m in (5, 10, 15, 30):
+            a.boton(fa, str(m), lambda m=m: (e.delete(0, "end"), e.insert(0, str(m))),
+                    bg=BG3, tam=8).pack(side="left", padx=(0, 3))
+        a.boton(fa, "sin", lambda: e.delete(0, "end"), bg=BG3, tam=8).pack(side="left")
+        tk.Label(d, text="(suena y avisa; en el widget queda la cuenta regresiva)", bg=BG,
+                 fg=GRIS, font=(FUENTE, 8)).grid(row=fila + 1, column=1, columnspan=3,
+                                                 sticky="w")
+        return e
+
+    @staticmethod
+    def poner_aviso(o, txt):
+        """Guarda la alarma (minutos antes) en el hito / pausa; vacío o 0 = sin alarma."""
+        txt = (txt or "").strip()
+        try:
+            m = parse_anticipo(txt) if txt and txt != "0" else 0
+        except (ValueError, ZeroDivisionError):
+            m = 0
+        if m:
+            o["aviso"] = m
+        else:
+            o.pop("aviso", None)
+
     def editar_hito(self, h=None):
         a = self.app
         nuevo = h is None
@@ -5129,7 +5363,8 @@ class PlanVentana:
                         bg="#245c34", hover="#2f7a45", tam=8).pack(side="left")
 
         def agregar_traslado():
-            p = {"texto": "Traslado", "dur": 30, "clase": "traslado", "id": a.nuevo_id()}
+            p = {"texto": "Traslado", "dur": 30, "clase": "traslado", "id": a.nuevo_id(),
+                 "aviso": 10}
             nuevos.append(p)
             antes.append(f"p{p['id']}")
             armar()
@@ -5153,6 +5388,7 @@ class PlanVentana:
                 return
             h["texto"] = e_n.get().strip() or "Hito"
             h["hora"], h["dur"], h["clase"] = hora, dur, "hito"
+            self.poner_aviso(h, e_av.get())
             dia = a.diario.setdefault(date.today().isoformat(), {"items": []})
             for p in nuevos:
                 if f"p{p['id']}" in antes:
@@ -5173,10 +5409,11 @@ class PlanVentana:
                 self.hitos().remove(h)
             d.destroy()
             self.guardar()
+        e_av = self.campo_aviso(d, h.get("aviso"), 6)
         error = tk.Label(d, text="", bg=BG, fg=ROJO, font=(FUENTE, 9, "bold"))
-        error.grid(row=6, column=0, columnspan=4, sticky="w", pady=(8, 0))
+        error.grid(row=8, column=0, columnspan=4, sticky="w", pady=(8, 0))
         fb = tk.Frame(d, bg=BG)
-        fb.grid(row=7, column=0, columnspan=4, sticky="ew", pady=(10, 0))
+        fb.grid(row=9, column=0, columnspan=4, sticky="ew", pady=(10, 0))
         a.boton(fb, "Guardar", guardar, bg="#245c34", hover="#2f7a45").pack(side="right")
         a.boton(fb, "Cancelar", d.destroy, bg=BG3).pack(side="right", padx=6)
         if not nuevo:
@@ -5191,7 +5428,8 @@ class PlanVentana:
         if nueva:
             ahora = datetime.now()
             ahora_5 = (ahora.hour * 60 + ahora.minute + 2) // 5 * 5   # termina ahora
-            p = ({"texto": "Traslado", "dur": 30, "clase": "traslado"} if clase == "traslado"
+            p = ({"texto": "Traslado", "dur": 30, "clase": "traslado", "aviso": 10}
+                 if clase == "traslado"
                  else {"texto": "Tarea espontánea", "dur": 15, "clase": "espontanea",
                        "hora": hhmm(ahora_5 - 15), "corta": True}
                  if clase == "espontanea" else {"texto": "Pausa", "dur": 15})
@@ -5328,6 +5566,7 @@ class PlanVentana:
                 return
             p["texto"] = e_n.get().strip() or nom
             p["dur"] = dur
+            self.poner_aviso(p, e_av.get())
             if espo:
                 if v_hecha.get():
                     p["hecha"] = True
@@ -5370,8 +5609,9 @@ class PlanVentana:
                 lst.remove(p)
             d.destroy()
             self.guardar()
+        e_av = self.campo_aviso(d, p.get("aviso"), 8)
         fb = tk.Frame(d, bg=BG)
-        fb.grid(row=8, column=0, columnspan=4, sticky="ew", pady=(14, 0))
+        fb.grid(row=10, column=0, columnspan=4, sticky="ew", pady=(14, 0))
         a.boton(fb, "Guardar", guardar, bg="#245c34", hover="#2f7a45").pack(side="right")
         a.boton(fb, "Cancelar", d.destroy, bg=BG3).pack(side="right", padx=6)
         if not nueva:
@@ -5616,6 +5856,7 @@ class PlanVentana:
         self.g_geo = (t0, ppm, x_gantt)
         self.colx = colx
         self.barras = {}
+        self.imprev_zonas = []   # (x1, x2, yc, fila): lo rayado de imprevistos
         # avance (%): minutos hechos de cada tarea, repartidos en sus partes en orden
         hecho_min = {}
         for f in filas:
@@ -5819,6 +6060,7 @@ class PlanVentana:
                               fill=GRIS if hecha else texto_sobre(fondo_b))
             if f["imprev"] >= 0.5:
                 a1, a2 = X(f["fin_tarea"]), X(f["fin"])
+                self.imprev_zonas.append((a1, a2, yc, f))
                 c.create_rectangle(a1, yc - 8, a2, yc + 8, outline=colr)
                 k = a1 - 16
                 while k < a2:  # rayado
@@ -5865,6 +6107,12 @@ class PlanVentana:
                                        fill="#1b2a21", outline="")
             c.tag_lower(fondo)
         c.configure(scrollregion=(0, 0, ancho, y0 + fila_h * (len(renglones) + 1)))
+        self.g_alto = y0 + fila_h * (len(renglones) + 1)
+        # bordes de las barras (para que la medición se pegue a ellos) y la medición
+        self.g_bordes = sorted({round(f[k], 2) for f in filas
+                                for k in ("ini_setup", "ini", "fin_tarea", "fin") if k in f}
+                               | ({ahora} if t0 <= ahora <= t1 else set()))
+        self.pintar_medida()
 
     def horas_barra(self, c, X, f, yc, x_min, col="#9a9a9a"):
         """Hora exacta de comienzo (a la izquierda) y de fin (a la derecha) de la barra."""
@@ -5938,10 +6186,25 @@ class PlanVentana:
                                    tags="reloj")
                 c.create_text(x, 15, text=hhmm(m), fill="white", font=(FUENTE, 8, "bold"),
                               tags="reloj")
+                if self.medida and self.medida[1] is None:   # esperando el segundo punto
+                    self.pintar_medida(self.minuto_en(x), "reloj")
         f = self.en(e)
         if not f:
             self.lienzo.configure(cursor="")
             return
+        if self.vista == "gantt" and not f.get("pausa"):
+            xm, ym = self.lienzo.canvasx(e.x), self.lienzo.canvasy(e.y)
+            z = next((z for z in getattr(self, "imprev_zonas", [])
+                      if z[3]["key"] == f["key"] and z[0] + 2 < xm <= z[1] + 1
+                      and abs(ym - z[2]) <= 9), None)
+            if z:
+                g, xo = z[3], z[3]["it"]["obj"]
+                self.lienzo.configure(cursor="")
+                self.pie.configure(fg="#bbbbbb", text=(
+                    f"Imprevistos de {xo.get('sigla')} ({xo['texto']}):  {fmt_min(g['imprev'])}"
+                    f"   ·   {self.pct_imprev(xo)} de {fmt_horas(g['dur'])} (importancia "
+                    f"{xo.get('imp') or 2})   ·   {hhmm(g['fin_tarea'])}–{hhmm(g['fin'])}"))
+                return
         modo = self.barra_en(e, f["key"])
         if (f.get("fija") and self.vista == "gantt" and f["key"] in self.barras
                 and abs(self.lienzo.canvasx(e.x) - self.barras[f["key"]][1]) <= 8
@@ -6014,6 +6277,83 @@ class PlanVentana:
             + (f"   ·   imprevistos {fmt_min(f['imprev'])} ({self.pct_imprev(x)})"
                if f.get("imprev", 0) >= 0.5 else "")
             + f"   ·   {hhmm(f['ini'])}–{hhmm(f['fin'])}"))
+
+    # ---------- medir entre dos puntos del Gantt ----------
+    def minuto_en(self, x):
+        """Minuto del día en la x del Gantt, pegado a un borde de barra si está cerca."""
+        t0, ppm, xg = self.g_geo
+        m = t0 + (max(x, xg) - xg) / ppm
+        cerca = min(getattr(self, "g_bordes", []) or [m], key=lambda b: abs(b - m))
+        return cerca if abs(cerca - m) * ppm <= 6 else round(m)
+
+    def medir_clic(self, e):
+        if self.vista != "gantt" or not getattr(self, "g_geo", None):
+            return "break"
+        x, y = self.lienzo.canvasx(e.x), self.lienzo.canvasy(e.y)
+        if x < self.g_geo[2]:
+            return "break"
+        m = self.minuto_en(x)
+        if self.medida and self.medida[1] is None and m != self.medida[0]:
+            self.medida[1] = m   # segundo punto
+        else:
+            self.medida = [m, None, y]
+            self.pie.configure(fg="#4FD1C5", text=(
+                f"Medir desde {hhmm(m)}: Ctrl+clic en el otro punto (se pega a los bordes de "
+                "las barras)   ·   Esc borra la medición"))
+        self.pintar_medida()
+        return "break"
+
+    def medir_arrastrar(self, e):
+        if not self.medida or self.vista != "gantt":
+            return "break"
+        m = self.minuto_en(self.lienzo.canvasx(e.x))
+        if m != self.medida[0]:
+            self.medida[1] = m
+            self.lienzo.delete("reloj")
+            self.pintar_medida()
+        return "break"
+
+    def borrar_medida(self):
+        self.medida = None
+        self.lienzo.delete("medida")
+        self.lienzo.delete("reloj")
+        self.pie.configure(fg="#bbbbbb", text="")
+
+    def pintar_medida(self, provisoria=None, tag="medida"):
+        """Dos líneas verticales con una flecha entre ellas y el tiempo que hay en el medio."""
+        c = self.lienzo
+        if tag == "medida":
+            c.delete("medida")
+        if not self.medida or self.vista != "gantt" or not getattr(self, "g_geo", None):
+            return
+        a, b, y = self.medida
+        b = provisoria if b is None else b
+        t0, ppm, xg = self.g_geo
+        X = lambda m: xg + (m - t0) * ppm
+        col = "#4FD1C5"
+        alto = getattr(self, "g_alto", 400)
+        for m in (a, b):
+            if m is None:
+                continue
+            c.create_line(X(m), 26, X(m), alto, fill=col, width=2, dash=(4, 2), tags=tag)
+        if b is None or b == a:
+            return
+        x1, x2 = sorted((X(a), X(b)))
+        c.create_line(x1, y, x2, y, fill=col, width=2, arrow="both", arrowshape=(7, 9, 3),
+                      tags=tag)
+        d = abs(b - a)
+        txt = f"{fmt_min(d)}   {hhmm(min(a, b))}–{hhmm(max(a, b))}"
+        xm = (x1 + x2) / 2
+        t = c.create_text(xm, y - 14, text=txt, fill="#111111", font=(FUENTE, 9, "bold"),
+                          tags=tag)
+        bx = c.bbox(t)
+        r = c.create_rectangle(bx[0] - 5, bx[1] - 2, bx[2] + 5, bx[3] + 2, fill=col,
+                               outline=col, tags=tag)
+        c.tag_raise(t, r)
+        if tag == "medida" and self.medida[1] is not None:
+            self.pie.configure(fg=col, text=(
+                f"Entre {hhmm(min(a, b))} y {hhmm(max(a, b))} hay {fmt_min(d)}"
+                "   ·   Ctrl+clic: medir otra vez   ·   Esc: borrar"))
 
     def pct_imprev(self, x):
         """El % de imprevistos que le toca a la tarea según su importancia, como texto."""
