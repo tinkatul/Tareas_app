@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v59"
+VERSION = "2026-12-05 v61"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -4370,6 +4370,20 @@ class PlanVentana:
         self.b_reorg.pack(side="left", padx=(0, 2))
         self.b_quitar = a.boton(campos, "✕", lambda: self.reorganizar(quitar=True), bg=BG3,
                                 hover="#7a2a2a", tam=8)
+        self.v_auto = tk.BooleanVar(value=bool(a.cfg["plan"].get("reorg_auto")))
+
+        def auto():
+            a.cfg["plan"]["reorg_auto"] = self.v_auto.get()
+            if not self.v_auto.get():   # al apagarlo queda reorganizado en este minuto
+                self.reorganizar()
+            a.guardar_config()
+            self.dibujar()
+        self.chk_auto = tk.Checkbutton(campos, text="auto", variable=self.v_auto, command=auto,
+                                       bg=BG2, fg="#bbbbbb", selectcolor=BG3,
+                                       activebackground=BG2, activeforeground="white",
+                                       font=(FUENTE, 8))
+        self.chk_auto.pack(side="left", padx=(0, 10), after=self.b_reorg)
+        self.top.after(60000, self.cada_minuto)
         campo("Imprevistos", "imprevistos", 4, "min")
         campo("Setup", "setup", 3, "min")
         campo("Preparación", "preparacion", 3, "min")
@@ -4819,9 +4833,24 @@ class PlanVentana:
         self.app.guardar_config()
         self.dibujar()
 
+    def cada_minuto(self):
+        """Mueve la línea de ahora (y, en automático, lo pendiente) cada minuto."""
+        try:
+            if not self.top.winfo_exists():
+                return
+            if self._arr is None:   # no en medio de un arrastre
+                self.dibujar()
+        except tk.TclError:
+            return
+        self.top.after(60000, self.cada_minuto)
+
     def reorganizar(self, quitar=False):
         """Lo que no está hecho pasa a empezar desde ahora (✕: vuelve al plan desde el arranque)."""
         dia = self.app.diario.setdefault(date.today().isoformat(), {"items": []})
+        if self.cfgp.get("reorg_auto"):   # con automático, el botón lo deja fijo en este minuto
+            self.app.cfg["plan"]["reorg_auto"] = False
+            self.v_auto.set(False)
+            self.app.guardar_config()
         if quitar:
             dia.pop("desde", None)
         else:
@@ -5258,9 +5287,15 @@ class PlanVentana:
         items = self.items()
         orden = self.orden()
         desde = self.app.diario.get(date.today().isoformat(), {}).get("desde")
+        if self.cfgp.get("reorg_auto"):   # automático: siempre desde este minuto
+            n_ = datetime.now()
+            desde = hhmm(n_.hour * 60 + n_.minute)
         filas, info = calcular_plan_libre(items, dict(self.cfgp, desde=desde), self.pausas(),
                                           orden, self.hitos(), self.fijas_t())
-        if desde:
+        if self.cfgp.get("reorg_auto"):
+            self.b_reorg.configure(text=f"⟳ Desde ahora: automático ({desde})")
+            self.b_quitar.pack_forget()
+        elif desde:
             self.b_reorg.configure(text=f"⟳ Reorganizado {desde} · actualizar")
             if not self.b_quitar.winfo_ismapped():
                 self.b_quitar.pack(side="left", padx=(0, 10), after=self.b_reorg)
@@ -5633,6 +5668,19 @@ class PlanVentana:
                 if not f.get("parte") or f.get("n_parte") == f.get("partes"):
                     c.create_text(X(f["fin"]) + 34, yc, anchor="w", text=f"{av}%",
                                   fill=colr, font=(FUENTE, 8, "bold"))
+            # lo que ya tendría que haber pasado y no está hecho: rayado oscuro encima
+            desde_v = f["ini"] + (listo if av and not hecha and listo > 0 else 0)
+            hasta_v = min(f["fin"], ahora)
+            if not hecha and hasta_v > desde_v + 0.5:
+                v1, v2 = X(desde_v), X(hasta_v)
+                k = v1 - 16
+                while k < v2:
+                    p1x, p2x = max(v1, k), min(v2, k + 16)
+                    if p2x > p1x:   # rayas en la otra diagonal que las de imprevistos
+                        c.create_line(p1x, yc - 8 + (p1x - k), p2x, yc - 8 + (p2x - k),
+                                      fill="#141414", width=2)
+                    k += 6
+                c.create_rectangle(v1, yc - 8, v2, yc + 8, outline=NARANJA)
             # duración escrita adentro de la barra (si entra)
             bx1, bx2 = X(f["ini"]), X(f["fin_tarea"])
             fm8 = tkfont.Font(family=FUENTE, size=8, weight="bold")
