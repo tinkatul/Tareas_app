@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v65"
+VERSION = "2026-12-05 v66"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -5121,6 +5121,7 @@ class PlanVentana:
                  if clase == "espontanea" else {"texto": "Pausa", "dur": 15})
         tras = p.get("clase") == "traslado"
         espo = p.get("clase") == "espontanea"
+        v_hecha = tk.BooleanVar(value=bool(p.get("hecha")) or (espo and nueva))
         nom = "Traslado" if tras else "Tarea espontánea" if espo else "Pausa"
         d = a.dialogo(("Nuevo traslado" if tras else "Algo que surgió" if espo else "Nueva pausa")
                       if nueva else nom)
@@ -5251,11 +5252,11 @@ class PlanVentana:
                 return
             p["texto"] = e_n.get().strip() or nom
             p["dur"] = dur
-            if espo and nueva and v_cuando.get() == "hora":
-                mf = hora_a_min(v_fin.get())
-                n_ = datetime.now()
-                if mf is not None and mf <= n_.hour * 60 + n_.minute + 2:
-                    p["hecha"] = True   # se anota al terminarla: ya está hecha
+            if espo:
+                if v_hecha.get():
+                    p["hecha"] = True
+                else:
+                    p.pop("hecha", None)
             if v_corta.get():
                 p["corta"] = True
             else:
@@ -5299,6 +5300,10 @@ class PlanVentana:
         a.boton(fb, "Cancelar", d.destroy, bg=BG3).pack(side="right", padx=6)
         if not nueva:
             a.boton(fb, "Eliminar", borrar, bg="#550000", hover="#aa0000").pack(side="left")
+        if espo:   # algo que surgió: se puede marcar hecha (al anotarla, ya viene hecha)
+            tk.Checkbutton(fb, text="Hecha ✔", variable=v_hecha, bg=BG, fg="#bbbbbb",
+                           selectcolor=BG3, activebackground=BG, activeforeground="white",
+                           font=(FUENTE, 9, "bold")).pack(side="left", padx=(8, 0))
         d.bind("<Return>", guardar)
         e_n.focus_force()
         e_n.select_range(0, "end")
