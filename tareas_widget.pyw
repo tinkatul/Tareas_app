@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v62"
+VERSION = "2026-12-05 v64"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -5502,7 +5502,7 @@ class PlanVentana:
         x_gantt = x_tabla + sum(w for _, w in cols) + 44   # lugar para la hora de comienzo
         t0 = min([info["inicio"]] + [f["ini_setup"] for f in filas])  # lo de un hito puede ir antes
         t1 = max(info["fin"], t0 + 30)
-        area = ancho - x_gantt - 50   # lugar para la hora de fin
+        area = ancho - x_gantt - 80   # lugar para la hora de fin y el %
         ppm = area / (t1 - t0)
         X = lambda m: x_gantt + (m - t0) * ppm
         self.g_geo = (t0, ppm, x_gantt)
@@ -5670,6 +5670,9 @@ class PlanVentana:
             if hecha or not av:
                 c.create_rectangle(X(f["ini"]), yc - 8, X(f["fin_tarea"]), yc + 8,
                                    outline=colr, fill=colr if not hecha else BG3)
+                if not hecha:   # sin avance todavía: 0%
+                    c.create_text(X(f["fin"]) + 34, yc, anchor="w", text="0%",
+                                  fill=mezclar(colr, BG, 0.35), font=(FUENTE, 8, "bold"))
             else:   # lo que falta más apagado; lo hecho, lleno
                 k = it["key"]
                 listo = min(f["dur"], hecho_min.get(k, 0))
@@ -5679,9 +5682,9 @@ class PlanVentana:
                 if listo > 0:
                     c.create_rectangle(X(f["ini"]), yc - 8, X(f["ini"] + listo), yc + 8,
                                        outline=colr, fill=colr)
-                if not f.get("parte") or f.get("n_parte") == f.get("partes"):
-                    c.create_text(X(f["fin"]) + 34, yc, anchor="w", text=f"{av}%",
-                                  fill=colr, font=(FUENTE, 8, "bold"))
+                # en cada parte (si está partida, también en la primera)
+                c.create_text(X(f["fin"]) + 34, yc, anchor="w", text=f"{av}%",
+                              fill=colr, font=(FUENTE, 8, "bold"))
             # lo que ya tendría que haber pasado y no está hecho: rayado oscuro encima
             desde_v = f["ini"] + (listo if av and not hecha and listo > 0 else 0)
             hasta_v = min(f["fin"], ahora)
