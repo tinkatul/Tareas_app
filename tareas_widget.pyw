@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-05 v76"
+VERSION = "2026-12-06 v77"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -1928,6 +1928,44 @@ class App:
         return (t["hecha"], dt is None, dt or datetime.max, t.get("creada") or "")
 
     def render(self):
+        """Redibuja el widget sin sacarte de lo que estás escribiendo."""
+        foco = None
+        try:
+            w = self.win.focus_get()
+        except (KeyError, tk.TclError):
+            w = None
+        if isinstance(w, tk.Entry) and self.editando():
+            if getattr(w, "_editando_item", False) and not getattr(w, "_hecho", False):
+                # estás corrigiendo el texto de un ítem: se redibuja cuando termines
+                if not getattr(self, "_render_pend", None):
+                    def otra_vez():
+                        self._render_pend = None
+                        self.render()
+                    self._render_pend = self.root.after(1500, otra_vez)
+                return
+            if getattr(w, "_rid", None):
+                foco = (w._rid, "" if getattr(w, "_ph", False) else w.get(),
+                        w.index("insert"))
+        self._render()
+        if foco:
+            def buscar(x):
+                for h in x.winfo_children():
+                    if getattr(h, "_rid", None) == foco[0]:
+                        return h
+                    r = buscar(h)
+                    if r is not None:
+                        return r
+                return None
+            e = buscar(self.cuerpo)
+            if e is not None:
+                e._ph = False
+                e.configure(fg="white")
+                e.delete(0, "end")
+                e.insert(0, foco[1])
+                e.focus_set()
+                e.icursor(foco[2])
+
+    def _render(self):
         for w in self.cuerpo.winfo_children():
             w.destroy()
         cats = self.cfg["categorias"]
@@ -2018,6 +2056,7 @@ class App:
         if t.get("repetir") and not hecha:
             vtxt = (vtxt + "  ↻").strip()
         bp = self.boton_plan(fila, t)
+        bn = self.boton_notas(fila, t)
         due = tk.Label(fila, text=vtxt, bg=BG, fg=vcol, font=(FUENTE, 8))
         due.pack(side="right", anchor="n", pady=3)
         corriendo = self.timer_de_tarea(t["id"])
@@ -2035,9 +2074,9 @@ class App:
         for w in (fila, txt, due):
             w.bind("<Double-Button-1>", lambda e: self.dialogo_tarea(t))
             w.bind("<Button-3>", lambda e: self.menu_tarea(e, t))
-            w.bind("<Enter>", lambda e: [x.configure(bg="#1a1a1a") for x in (fila, txt, due, chk)
+            w.bind("<Enter>", lambda e: [x.configure(bg="#1a1a1a") for x in (fila, txt, due, chk, bn)
                                          + ([bp] if bp else [])])
-            w.bind("<Leave>", lambda e: [x.configure(bg=BG) for x in (fila, txt, due, chk)
+            w.bind("<Leave>", lambda e: [x.configure(bg=BG) for x in (fila, txt, due, chk, bn)
                                          + ([bp] if bp else [])])
 
     # --- plan del día ---
@@ -2070,6 +2109,91 @@ class App:
         b.bind("<Enter>", lambda e: b.configure(fg="white"), add="+")
         b.bind("<Leave>", lambda e: b.configure(fg=col), add="+")
         return b
+
+    def boton_notas(self, fila, x):
+        """✎ a la derecha de la fila: abre las notas (amarillo si tiene)."""
+        tiene = bool((x.get("notas") or "").strip())
+        col = AMARILLO if tiene else "#4a4a4a"
+        b = tk.Label(fila, text="✎", bg=BG, fg=col, font=(FUENTE, 9), cursor="hand2", padx=2)
+        b.pack(side="right", anchor="n", pady=1)
+        b.bind("<Button-1>", lambda e: self.dialogo_notas(x))
+        b.bind("<Enter>", lambda e: b.configure(fg="white"), add="+")
+        b.bind("<Leave>", lambda e: b.configure(fg=col), add="+")
+        return b
+
+    def dialogo_notas(self, x):
+        """Ventanita para ver, escribir y agregar notas a una tarea o ítem del día."""
+        for d0 in getattr(self, "_notas_abiertas", []):
+            if getattr(d0, "obj", None) is x and d0.winfo_exists():
+                d0.lift()
+                return
+        d = tk.Toplevel(self.win, bg=BG, padx=12, pady=10)
+        d.obj = x
+        self._notas_abiertas = [v for v in getattr(self, "_notas_abiertas", [])
+                                if v.winfo_exists()] + [d]
+        d.title("Notas · " + x.get("texto", "")[:40])
+        d.attributes("-topmost", True)
+        d.geometry(f"420x320+{max(0, self.cfg['x'] - 60)}+{self.cfg['y'] + 40}")
+        d.minsize(300, 200)
+        tk.Label(d, text="✎  " + x.get("texto", ""), bg=BG, fg=AMARILLO, font=(FUENTE, 10, "bold"),
+                 anchor="w", justify="left", wraplength=390).pack(fill="x")
+        # abajo primero (botones y nota rápida), así el texto no los empuja fuera
+        fb = tk.Frame(d, bg=BG)
+        fb.pack(side="bottom", fill="x", pady=(8, 0))
+        fila = tk.Frame(d, bg=BG)
+        fila.pack(side="bottom", fill="x")
+        caja = tk.Frame(d, bg=BG3)
+        caja.pack(fill="both", expand=True, pady=(6, 6))
+        sb = tk.Scrollbar(caja)
+        sb.pack(side="right", fill="y")
+        t = tk.Text(caja, bg=BG3, fg="white", insertbackground="white", relief="flat",
+                    font=(FUENTE, 10), wrap="word", undo=True, yscrollcommand=sb.set,
+                    padx=6, pady=4, height=8, width=40)
+        t.pack(side="left", fill="both", expand=True)
+        sb.configure(command=t.yview)
+        t.insert("1.0", x.get("notas") or "")
+        nueva = tk.Entry(fila, bg=BG3, fg="white", insertbackground="white", relief="flat",
+                         font=(FUENTE, 9))
+        nueva.pack(side="left", fill="x", expand=True, ipady=3)
+        self.placeholder_en(nueva, "+ nota rápida (Enter: se agrega con fecha y hora)")
+
+        def guardar():
+            txt = t.get("1.0", "end").strip()
+            if txt == (x.get("notas") or "").strip():
+                return
+            if txt:
+                x["notas"] = txt
+            else:
+                x.pop("notas", None)
+            self.guardar_tareas()
+            self.render()
+
+        def agregar(ev=None):
+            v = nueva.get().strip()
+            if getattr(nueva, "_ph", False) or not v:
+                return
+            previo = t.get("1.0", "end").strip()
+            t.insert("end", ("\n" if previo else "") + f"{datetime.now():%d/%m %H:%M} · {v}")
+            t.see("end")
+            nueva.delete(0, "end")
+            guardar()
+
+        def cerrar(ev=None):
+            guardar()
+            d.destroy()
+        nueva.bind("<Return>", agregar)
+        nueva.bind("<Button-1>", lambda ev: (d.focus_force(), nueva.focus_set()))
+        d.agregar = agregar
+        self.boton(fb, "Guardar y cerrar", cerrar, bg="#245c34", hover="#2f7a45",
+                   tam=9).pack(side="right")
+        self.boton(fb, "Guardar", guardar, bg=BG3, tam=9).pack(side="right", padx=6)
+        tk.Label(fb, text="se guarda también al cerrar", bg=BG, fg=GRIS,
+                 font=(FUENTE, 8)).pack(side="left")
+        d.protocol("WM_DELETE_WINDOW", cerrar)
+        d.bind("<Escape>", cerrar)
+        d.focus_force()
+        t.focus_set()
+        t.mark_set("insert", "end")
 
     def opcion_plan(self, m, x):
         hoy = date.today().isoformat()
@@ -2847,6 +2971,7 @@ class App:
             e = tk.Entry(fila, bg=BG, fg="white", insertbackground="white", relief="flat",
                          font=(FUENTE, 9), highlightthickness=0)
             e.pack(side="left", fill="x", expand=True, padx=(8, 0), ipady=1)
+            e._rid = "agregar_dia"   # para no perder lo escrito si se redibuja
             self.placeholder_en(e, "+ agregar al día…  (Enter, y seguí escribiendo)")
 
             def agregar(ev=None):
@@ -2896,6 +3021,7 @@ class App:
         chk.pack(side="left", anchor="n")
         if editable:
             self.boton_plan(fila, it)
+        self.boton_notas(fila, it)
         if it.get("desde"):
             tk.Label(fila, text=f"↻ {it['desde'][8:10]}/{it['desde'][5:7]}", bg=BG, fg="#666666",
                      font=(FUENTE, 7)).pack(side="right", anchor="n", pady=3)
@@ -2916,6 +3042,7 @@ class App:
         e = tk.Entry(fila, bg=BG3, fg="white", insertbackground="white", relief="flat",
                      font=(FUENTE, 9))
         e.insert(0, it["texto"])
+        e._editando_item = True
         lbl.pack_forget()
         e.pack(side="left", fill="x", expand=True)
         self.win.focus_force()
@@ -6827,6 +6954,8 @@ class PlanVentana:
         om.configure(bg=BG3, fg="white", relief="flat", highlightthickness=0, font=(FUENTE, 9))
         om.grid(row=3, column=1, columnspan=3, sticky="w", pady=4)
 
+        aplicar = []   # guardar(), para el doble clic en un número
+
         def botonera(fila, txt, n, valor):
             a.lbl(d, txt).grid(row=fila, column=0, sticky="w", pady=2)
             f = tk.Frame(d, bg=BG)
@@ -6842,6 +6971,9 @@ class PlanVentana:
                 b = tk.Label(f, text=f" {i} ", font=(FUENTE, 10, "bold"), cursor="hand2", padx=4)
                 b.pack(side="left", padx=(0, 3))
                 b.bind("<Button-1>", lambda e, i=i: (v.set(i), pintar()))
+                # doble clic en el número: lo elige y guarda la ficha
+                b.bind("<Double-Button-1>", lambda e, i=i: (v.set(i), pintar(),
+                                                            aplicar[0]() if aplicar else None))
                 bs.append((i, b))
             tk.Label(f, text="← más" if n == 4 else "", bg=BG, fg=GRIS,
                      font=(FUENTE, 8)).pack(side="left", padx=(4, 0))
@@ -6857,8 +6989,10 @@ class PlanVentana:
         fd.grid(row=6, column=2, columnspan=2, sticky="w", padx=(4, 0))
         a.lbl(fd, "h ").pack(side="left")
         for txt in ("1/4", "1/2", "3/4", "1", "1 1/2", "2"):
-            a.boton(fd, txt, lambda v=txt: (e_dur.delete(0, "end"), e_dur.insert(0, v)),
-                    bg=BG3, tam=8).pack(side="left", padx=(0, 3))
+            bd = a.boton(fd, txt, lambda v=txt: (e_dur.delete(0, "end"), e_dur.insert(0, v)),
+                         bg=BG3, tam=8)
+            bd.pack(side="left", padx=(0, 3))
+            bd.bind("<Double-Button-1>", lambda e: aplicar[0]() if aplicar else None)
         a.lbl(d, "Setup").grid(row=7, column=0, sticky="w")
         e_su = a.ent(d, "" if x.get("setup") in (None, "") else str(x["setup"]), 8)
         e_su.grid(row=7, column=1, sticky="w", ipady=2)
@@ -6965,6 +7099,7 @@ class PlanVentana:
         fb.grid(row=12 + len(otros), column=0, columnspan=4, sticky="e", pady=(12, 0))
         a.boton(fb, "Guardar", guardar, bg="#245c34", hover="#2f7a45").pack(side="right")
         a.boton(fb, "Cancelar", d.destroy, bg=BG3).pack(side="right", padx=6)
+        aplicar.append(guardar)
         d.bind("<Return>", guardar)
         e_sig.focus_force()
         e_sig.select_range(0, "end")

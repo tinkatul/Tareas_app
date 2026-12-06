@@ -34,6 +34,10 @@ Las tareas se guardan en `tareas.json`, en la misma carpeta.
 
 En ⚙ se cambian los nombres y colores de las 4 categorías.
 
+## Notas ✎
+
+Cada tarea y cada ítem del día tiene un **✎** a la derecha (gris si no tiene notas, amarillo si tiene). Clic: se abre una ventanita para leer y escribir las notas. Abajo hay una **nota rápida**: escribís y Enter, y se agrega al final con fecha y hora ("06/12 12:57 · Juan no atendió"). Se guarda al cerrar (o con **Guardar**). Las notas se comparten entre tus PCs como el resto.
+
 ## Lista del día (HOY)
 Arriba de todo, en verde agua, para el detalle del día a día: cosas chicas, sin fecha ni avisos.
 - Escribí en **"+ agregar al día…"** y apretá Enter. El cursor queda ahí para seguir cargando una tras otra.
@@ -98,7 +102,7 @@ Botón **▦** de la barra (o clic derecho en la barra → Plan del día). Abre 
 
 Cómo se usa:
 1. **+ Tareas** y tildás las que van hoy (sirven las de cualquier categoría y las de HOY). También: clic derecho sobre una tarea → **Agregar al plan de hoy**. O más rápido: el cuadradito **▦** a la derecha de cada tarea y de cada ítem de HOY (gris = afuera, turquesa = en el plan; otro clic lo saca).
-2. **Doble clic** en una ficha (o renglón del Gantt): sigla, tipo, importancia, urgencia, duración **en horas** (`1/4`, `1/2`, `3/4`, `1`, `1 1/4`, `1,5`, o los botones; en minutos: `20 min`), setup propio y de cuáles depende ("empieza después de" o "empieza junto con").
+2. **Doble clic** en una ficha (o renglón del Gantt): sigla, tipo, importancia, urgencia (**doble clic en un número** lo elige y guarda la ficha; lo mismo en los botones de duración), duración **en horas** (`1/4`, `1/2`, `3/4`, `1`, `1 1/4`, `1,5`, o los botones; en minutos: `20 min`), setup propio y de cuáles depende ("empieza después de" o "empieza junto con").
 3. Clic derecho en una ficha: marcar hecha o quitar del plan. En el Gantt, clic en el número o la sigla la tilda.
 
 Son las mismas tareas del widget: lo que tildás en el plan se tilda en el widget (y en Google), y viceversa.
