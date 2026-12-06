@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-06 v77"
+VERSION = "2026-12-06 v78"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -1335,7 +1335,7 @@ class App:
         if not txt:
             return
         texto, dt = separar_rapida(txt)
-        self.agregar(texto, self.cat_rapida, dt, None if dt else [])
+        self.agregar(texto, self.cat_rapida, dt, None if dt else [], extra=self.extra_tipo())
         self.entrada.delete(0, "end")
 
     def alta_detallada(self):
@@ -2507,7 +2507,7 @@ class App:
             aviso = sorted(set(avisos), reverse=True)
             if nueva:
                 self.agregar(txt, v_cat.get(), nueva_dt, aviso, v_mail.get(),
-                             extra={"repetir": rep} if rep else None)
+                             extra=dict(self.extra_tipo(), **({"repetir": rep} if rep else {})))
             else:
                 if rep:
                     t["repetir"] = rep
@@ -2860,6 +2860,12 @@ class App:
     def items_dia(self, clave):
         return self.diario.setdefault(clave, {"items": []}).setdefault("items", [])
 
+    def extra_tipo(self):
+        """Lo nuevo arranca con el tipo de labor de lo último que le pusiste tipo."""
+        t = (self.cfg.get("plan") or {}).get("ultimo_tipo")
+        tipos = [x.get("nombre") for x in (self.cfg.get("plan") or {}).get("tipos") or []]
+        return {"tipo": t} if t and t in tipos else {}
+
     def nuevo_item(self, texto, **extra):
         it = {"id": self.nuevo_id(), "texto": texto, "hecha": False}
         it.update(extra)
@@ -2961,6 +2967,9 @@ class App:
             volver.pack(side="right")
             volver.bind("<Button-1>", lambda e: (setattr(self, "dia_ver", date.today()), self.render()))
 
+        if es_hoy:
+            items = self.items_en_orden_plan(items)
+        self._filas_dia = []
         for it in items:
             self.fila_diaria(it, col, ancho_txt + 40, es_hoy)
 
@@ -2978,13 +2987,74 @@ class App:
                 txt = e.get().strip()
                 if getattr(e, "_ph", False) or not txt:
                     return
-                self.items_dia(date.today().isoformat()).append(self.nuevo_item(txt))
+                self.items_dia(date.today().isoformat()).append(
+                    self.nuevo_item(txt, **self.extra_tipo()))
                 self.cambio_dia(foco=True)
             e.bind("<Return>", agregar)
             e.bind("<Button-1>", lambda ev: (self.win.focus_force(), e.focus_set()))
             if getattr(self, "_foco_diario", False):
                 self._foco_diario = False
                 self.root.after(30, lambda: (self.win.focus_force(), e.focus_set()))
+
+    def orden_plan_hoy(self):
+        """Claves de lo que se puede mover en el plan de hoy, en el orden del Gantt."""
+        try:
+            filas, _ = plan_hoy(self)
+        except Exception:
+            log_error("Orden del plan:\n" + traceback.format_exc())
+            return []
+        claves = []
+        for f in filas:
+            k = f["it"]["key"]   # una tarea partida cuenta una vez (por su primera parte)
+            if not f.get("pausa") and (f.get("fija") or not f.get("bloque")) \
+                    and k not in claves:
+                claves.append(k)
+        return claves
+
+    def items_en_orden_plan(self, items):
+        """La lista de HOY con lo que está en el plan en el mismo orden que el Gantt (lo que no
+        está en el plan queda en su lugar)."""
+        hoy = date.today().isoformat()
+        if not any(i.get("plan") == hoy and not i.get("paso") for i in items):
+            return items
+        orden = self.orden_plan_hoy()
+        pos = {k: n for n, k in enumerate(orden)}
+        en_plan = [i for i in items if f"d{i.get('id')}" in pos]
+        if len(en_plan) < 2:
+            return items
+        en_plan.sort(key=lambda i: pos[f"d{i.get('id')}"])
+        it_plan = iter(en_plan)
+        return [next(it_plan) if f"d{i.get('id')}" in pos else i for i in items]
+
+    def soltar_item_dia(self, it, y_root):
+        """Arrastraste un ítem de HOY: cambia su lugar en la lista y en el plan (Gantt)."""
+        filas = [(f, i) for f, i in getattr(self, "_filas_dia", []) if f.winfo_exists()]
+        vis = [i for _, i in filas]
+        if it not in vis:
+            return
+        destino = sum(1 for f, i in filas
+                      if f.winfo_rooty() + f.winfo_height() / 2 < y_root and i is not it)
+        nuevo = [i for i in vis if i is not it]
+        nuevo.insert(destino, it)
+        if nuevo == vis:
+            return
+        # en la lista guardada: mismo orden relativo (los "pasó al día siguiente" quedan)
+        lista = self.items_dia(date.today().isoformat())
+        slots = [n for n, i in enumerate(lista) if i in vis]
+        for n, i in zip(slots, nuevo):
+            lista[n] = i
+        # en el plan: las del día ocupan los mismos lugares, en el orden nuevo
+        dia = self.diario.setdefault(date.today().isoformat(), {"items": []})
+        orden = self.orden_plan_hoy()
+        claves_d = [f"d{i.get('id')}" for i in nuevo if f"d{i.get('id')}" in orden]
+        if len(claves_d) >= 2:
+            it_d = iter(claves_d)
+            dia["orden"] = [next(it_d) if k.startswith("d") and k in claves_d else k
+                            for k in orden]
+            k_mov = f"d{it.get('id')}"
+            if k_mov in (dia.get("fijas") or {}):   # al moverla deja de tener hora fija
+                dia["fijas"] = {k: v for k, v in dia["fijas"].items() if k != k_mov}
+        self.cambio_dia()
 
     def placeholder_en(self, e, texto):
         def poner(ev=None):
@@ -3035,6 +3105,46 @@ class App:
             self.cambio_dia()
         chk.bind("<Button-1>", alternar)
         txt.bind("<Double-Button-1>", lambda e: self.editar_item(fila, txt, it))
+        if editable:   # arrastrar para cambiar el orden (también en el plan)
+            self._filas_dia.append((fila, it))
+            arr = {}
+
+            def apretar(e):
+                arr.clear()
+                arr.update(y=e.y_root, mov=False)
+
+            def mover(e):
+                if not arr or (not arr["mov"] and abs(e.y_root - arr["y"]) < 6):
+                    return
+                arr["mov"] = True
+                txt.configure(cursor="sb_v_double_arrow")
+                guia = getattr(self, "_guia_dia", None)
+                if guia is None or not guia.winfo_exists():
+                    guia = self._guia_dia = tk.Frame(self.cuerpo, height=2, bg=col)
+                filas = [(f, i) for f, i in self._filas_dia if f.winfo_exists() and i is not it]
+                antes = [f for f, i in filas if f.winfo_rooty() + f.winfo_height() / 2 < e.y_root]
+                if antes:
+                    y = antes[-1].winfo_y() + antes[-1].winfo_height()
+                elif filas:
+                    y = filas[0][0].winfo_y()
+                else:
+                    y = fila.winfo_y()
+                guia.place(x=0, y=y - 1, relwidth=1)
+                guia.lift()
+
+            def soltar(e):
+                g = getattr(self, "_guia_dia", None)
+                if g is not None and g.winfo_exists():
+                    g.place_forget()
+                txt.configure(cursor="")
+                if arr.get("mov"):
+                    arr.clear()
+                    self.soltar_item_dia(it, e.y_root)
+                arr.clear()
+            for w in (txt, fila):
+                w.bind("<ButtonPress-1>", apretar, add="+")
+                w.bind("<B1-Motion>", mover, add="+")
+                w.bind("<ButtonRelease-1>", soltar, add="+")
         for w in (fila, txt, chk):
             w.bind("<Button-3>", lambda e: self.menu_item(e, it, editable))
 
@@ -7076,6 +7186,10 @@ class PlanVentana:
                 x["tipo"] = v_tipo.get()
             else:
                 x.pop("tipo", None)
+            # la próxima tarea que cargues arranca con este tipo
+            if self.cfgp.get("ultimo_tipo") != x.get("tipo"):
+                self.app.cfg["plan"]["ultimo_tipo"] = x.get("tipo")
+                self.app.guardar_config()
             x["imp"], x["urg"], x["dur"] = v_imp.get(), v_urg.get(), dur
             if v_partir.get():
                 x["partir"] = True

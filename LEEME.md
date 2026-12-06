@@ -50,6 +50,10 @@ Arriba de todo, en verde agua, para el detalle del día a día: cosas chicas, si
 - **En Google Tasks** cada ítem del día es una tarea con casilla, dentro de la **lista principal** de tu cuenta (en ⚙ se puede cambiar a una lista aparte, "HOY · Tareas Widget"). Así, lo que cargues desde Calendar o Tasks sin elegir lista llega solo al widget. Las tareas de esa lista con fecha de hoy o sin fecha aparecen en HOY. Desde el celular (app Google Tasks o Google Calendar) podés tildar, destildar, renombrar, borrar o agregar ítems nuevos, y aparecen en el widget. Lo que hacés en el widget también va a Google Tasks. Los cambios del celular llegan en la próxima sincronización: cada 5 minutos, o al instante con clic derecho → Sincronizar ahora.
   - Para activarlo, una sola vez: habilitá la **Google Tasks API** en https://console.cloud.google.com/apis/library/tasks.googleapis.com (en el mismo proyecto) y después **⚙ → Conectar / autorizar**, tildando **todas** las casillas de permisos.
 
+**Orden de HOY = orden del plan**: lo que está en el plan aparece en la lista de HOY en el mismo orden que en el Gantt (si lo cambiás en el Gantt, cambia en la lista). Y al revés: **arrastrá un ítem de HOY** para arriba o para abajo (aparece una línea donde va a caer) y cambia también en el plan.
+
+**Tipo de labor**: lo nuevo que cargás (tarea o ítem del día) arranca con el tipo que le pusiste a la última ficha (se cambia en la ficha, como siempre).
+
 ## Plan del día ▦ (fichas y Gantt)
 Botón **▦** de la barra (o clic derecho en la barra → Plan del día). Abre una ventana aparte con dos vistas:
 
