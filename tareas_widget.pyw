@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-06 v82"
+VERSION = "2026-12-06 v83"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -3026,6 +3026,7 @@ class App:
                     return
                 self.items_dia(date.today().isoformat()).append(
                     self.nuevo_item(txt, **self.extra_tipo()))
+                e.delete(0, "end")   # vacío antes de redibujar (si no, se conserva lo escrito)
                 self.cambio_dia(foco=True)
             e.bind("<Return>", agregar)
             e.bind("<Button-1>", lambda ev: (self.win.focus_force(), e.focus_set()))
