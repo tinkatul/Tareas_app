@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-06 v80"
+VERSION = "2026-12-06 v81"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -4308,6 +4308,15 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
     except ValueError:
         inicio = 9 * 60
     prep = max(0, int(cfg_plan.get("preparacion") or 0))
+    # reorganizado "desde ahora" antes del arranque (p. ej. quedó el arranque de otro día):
+    # manda el "desde", así lo pendiente empieza ahora y no a la hora del arranque
+    try:
+        h_d, _, m_d = (cfg_plan.get("desde") or "").partition(":")
+        desde_m = int(h_d) * 60 + int(m_d or 0) if h_d else None
+    except ValueError:
+        desde_m = None
+    if desde_m is not None and desde_m < inicio:
+        inicio, prep = desde_m, 0
     escala = escala or {}
 
     def dur_de(it):
@@ -4441,6 +4450,10 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
         pend = {i["key"] for i in pendientes}
         return any(d["key"] in pend for f in b["filas"] if f.get("fija") for d in deps(f["it"]))
 
+    def nada_antes():
+        """Todavía no se ubicó ninguna tarea pendiente (lo hecho no cuenta)."""
+        return not any(not f.get("pausa") and not f["it"]["obj"].get("hecha") for f in filas)
+
     def meter_bloque(b=None):
         nonlocal cursor
         b = b or bloques[0]
@@ -4448,7 +4461,8 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
         fija = next((f for f in b["filas"] if f.get("fija")), None)
         if fija:
             # una barra fijada a mano igual respeta sus dependencias y no se pisa con lo anterior
-            necesita = [cursor]
+            # si todavía no hay nada antes, puede ir antes del arranque (la pusiste ahí a mano)
+            necesita = [min(cursor, fija["ini_setup"]) if nada_antes() else cursor]
             for d in deps(fija["it"]):
                 g = hechos.get(d["key"])
                 if g is not None and g is not fija:
@@ -4609,6 +4623,10 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
             filas.append(fila_y)
             hechos[it["key"]] = fila_y
             pendientes.remove(it)
+    # barras fijadas a mano antes del arranque: van primero, a su hora
+    while (bloques and nada_antes() and bloques[0]["B0"] < cursor - 0.5
+           and any(f.get("fija") for f in bloques[0]["filas"]) and not espera(bloques[0])):
+        meter_bloque()
     while pendientes:
         pausas_fijas_vencidas()
         if piso is not None and cursor < piso and not any(
