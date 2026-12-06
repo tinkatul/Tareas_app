@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-06 v78"
+VERSION = "2026-12-06 v79"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -2317,6 +2317,19 @@ class App:
         d.resizable(False, False)
         d.transient(self.win)
         d.geometry(f"+{max(0, self.cfg['x'] - 60)}+{self.cfg['y'] + 40}")
+        d.bind("<Escape>", lambda e: d.destroy())   # Esc = cerrar sin guardar (como Cancelar)
+
+        def adentro():
+            try:
+                f = d.focus_get()
+            except (KeyError, tk.TclError):
+                f = None
+            return f is not None and str(f).startswith(str(d))
+
+        # que el teclado (Esc, Enter) vaya a esta ventana aunque se abra desde el widget
+        d.after(80, lambda: None if not d.winfo_exists() or adentro() else d.focus_force())
+        d.bind("<Button-1>", lambda e: None if adentro() or isinstance(
+            e.widget, (tk.Entry, tk.Text)) else d.focus_force(), add="+")
         return d
 
     def lbl(self, padre, txt):

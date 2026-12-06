@@ -34,6 +34,8 @@ Las tareas se guardan en `tareas.json`, en la misma carpeta.
 
 En ⚙ se cambian los nombres y colores de las 4 categorías.
 
+**Esc** cierra Ajustes y cualquier ventanita (sin guardar, como Cancelar).
+
 ## Notas ✎
 
 Cada tarea y cada ítem del día tiene un **✎** a la derecha (gris si no tiene notas, amarillo si tiene). Clic: se abre una ventanita para leer y escribir las notas. Abajo hay una **nota rápida**: escribís y Enter, y se agrega al final con fecha y hora ("06/12 12:57 · Juan no atendió"). Se guarda al cerrar (o con **Guardar**). Las notas se comparten entre tus PCs como el resto.
