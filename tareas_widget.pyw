@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-06 v79"
+VERSION = "2026-12-06 v80"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -1797,10 +1797,33 @@ class App:
         return t
 
     def cambio(self, sync=True):
+        self.reorg_si_adelantada()
         self.guardar_tareas()
         self.render()
         if sync and self.cfg["gcal"]["activo"]:
             self.programar_sync(1500)
+
+    def reorg_si_adelantada(self):
+        """Si terminaste antes de tiempo algo del plan (quedó hecho en un horario que todavía no
+        llegó), lo hecho pasa a antes de ahora y lo que falta se reorganiza desde ahora: no
+        ocupa el lugar ni demora a las demás."""
+        hoy = date.today().isoformat()
+        dia = self.diario.get(hoy)
+        if not dia or (self.cfg.get("plan") or {}).get("reorg_auto"):
+            return
+        if not any(i.get("plan") == hoy and i.get("hecha") for i in
+                   list(self.tareas) + list(dia.get("items", []))):
+            return
+        try:
+            filas, _ = plan_hoy(self)
+        except Exception:
+            log_error("Reorganizar al terminar antes:\n" + traceback.format_exc())
+            return
+        n = datetime.now()
+        ahora = n.hour * 60 + n.minute
+        if any(not f.get("pausa") and f["it"]["obj"].get("hecha") and f["ini"] > ahora + 0.5
+               for f in filas):
+            dia["desde"] = hhmm(ahora)
 
     def tarea_por_id(self, tid):
         return next((t for t in self.tareas if t["id"] == tid), None)
@@ -2913,6 +2936,7 @@ class App:
 
     def cambio_dia(self, foco=False):
         self._foco_diario = foco
+        self.reorg_si_adelantada()
         self.guardar_tareas()
         self.render()
         if self.cfg["gcal"]["activo"] and (self.cfg.get("diario_gcal", True)
@@ -6435,6 +6459,9 @@ class PlanVentana:
                 if not hecha:   # sin avance todavía: 0%
                     c.create_text(X(f["fin"]) + 34, yc, anchor="w", text="0%",
                                   fill=mezclar(colr, BG, 0.35), font=(FUENTE, 8, "bold"))
+                else:           # hecha: 100%
+                    c.create_text(X(f["fin"]) + 34, yc, anchor="w", text="100%",
+                                  fill="#777777", font=(FUENTE, 8, "bold"))
             else:   # lo que falta más apagado; lo hecho, lleno
                 k = it["key"]
                 listo = min(f["dur"], hecho_min.get(k, 0))
@@ -6939,7 +6966,8 @@ class PlanVentana:
         for pc in (0, 10, 25, 50, 75, 90, 100):
             sub_av.add_command(label=f"{pc}%" + ("   ←" if int(x.get("avance") or 0) == pc else ""),
                                command=lambda pc=pc: self.poner_avance(f, pc))
-        m.add_cascade(label=f"Avance ({int(x.get('avance') or 0)}%)", menu=sub_av)
+        m.add_cascade(label=f"Avance ({100 if x.get('hecha') else int(x.get('avance') or 0)}%)",
+                      menu=sub_av)
         m.add_command(label="Duración FIJA (que no se ajuste)" if x.get("libre") else
                       "Duración LIBRE (se ajusta para que entre)",
                       command=lambda: self.alternar_libre(f))
