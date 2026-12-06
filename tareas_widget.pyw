@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-06 v81"
+VERSION = "2026-12-06 v82"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -7002,12 +7002,22 @@ class PlanVentana:
         if f.get("fija"):
             m.add_command(label=f"Soltar el horario fijo ({hhmm(f['ini'])})",
                           command=lambda: self.fijar(f["key"], None))
+        n_fijas = len(self.fijas_t())
+        if n_fijas > 1:
+            m.add_command(label=f"Soltar TODOS los horarios fijos ({n_fijas})",
+                          command=self.soltar_fijas)
         if self.orden():
             m.add_command(label="Volver al orden automático",
                           command=lambda: self.poner_orden(None))
         m.add_separator()
         m.add_command(label="Quitar del plan", command=lambda: self.quitar(it))
         m.tk_popup(e.x_root, e.y_root)
+
+    def soltar_fijas(self):
+        """Todas las barras vuelven a horario automático (se van las marquitas blancas)."""
+        dia = self.app.diario.get(date.today().isoformat(), {})
+        if dia.pop("fijas", None):
+            self.guardar()
 
     def menu_hitos(self, m, key):
         """Opciones 'Poner antes de ◆ …' / 'Sacar de ◆ …'."""
