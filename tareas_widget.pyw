@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-07 v84"
+VERSION = "2026-12-07 v85"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -4519,7 +4519,8 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
                           "setup": 0, "ini_setup": cursor, "ini": cursor, "fin_tarea": b["B0"],
                           "fin": b["B0"], "imprev": 0, "dur": b["B0"] - cursor, "valor": 0,
                           "orden": None})
-        elif cursor > b["B0"] + 0.5:  # no llega: lo de antes se pasa
+        elif cursor > b["B0"] + 0.5 and not any(f.get("fija") for f in b["filas"]):
+            # no llega al hito: lo de antes se pasa (una barra fijada a mano no: va a su hora)
             for f in b["filas"]:
                 f["tarde"] = cursor - b["B0"]
         filas.extend(b["filas"])
@@ -7072,6 +7073,10 @@ class PlanVentana:
         if f.get("fija"):
             m.add_command(label=f"Soltar el horario fijo ({hhmm(f['ini'])})",
                           command=lambda: self.fijar(f["key"], None))
+        elif not f.get("pausa") and not f.get("bloque"):
+            m.add_command(label=f"Fijar el comienzo a las {hhmm(f['ini'])}  (o doble clic → "
+                                "Empieza a las)",
+                          command=lambda: self.fijar(f["key"], int(round(f["ini"]))))
         n_fijas = len(self.fijas_t())
         if n_fijas > 1:
             m.add_command(label=f"Soltar TODOS los horarios fijos ({n_fijas})",
