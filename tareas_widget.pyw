@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-06 v83"
+VERSION = "2026-12-07 v84"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -4577,6 +4577,19 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
     # (lo hecho va primero, en su lugar; lo que está a medias termina después de esa hora)
     piso = hora_min({"hora": cfg_plan.get("desde")})
     cursor_antes = None
+    ec = cfg_plan.get("en_curso") or {}
+    ec_ini = hora_min({"hora": ec.get("ini")}) if ec.get("key") else None
+
+    def av(it):
+        """Avance (%) de una tarea; la que está en curso (automático) suma el tiempo que lleva,
+        dejando siempre al menos 5 min por hacer."""
+        a = float(it["obj"].get("avance") or 0)
+        if (piso is not None and ec_ini is not None and it["key"] == ec.get("key")
+                and not it["obj"].get("hecha") and piso > ec_ini):
+            d = dur_de(it)
+            if d > 5:
+                a = max(a, min(100.0 * (d - 5) / d, a + 100.0 * (piso - ec_ini) / d))
+        return a
     if piso is not None:
         # lo hecho ya pasó: a la hora en que se tildó (si se sabe) o, si no, todo seguido
         # terminando a la hora desde la que se reorganizó. Nunca después de ahora.
@@ -4602,9 +4615,9 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
         ocupado = [(hora_min(p), hora_min(p) + int(p.get("dur") or 15)) for p in pausas
                    if hora_min(p) is not None and not p.get("despues") and hora_min(p) < piso]
         ocupado += [(f_["ini"], f_["fin"]) for f_ in filas]
-        ocupado += [(piso - dur_de(i) * int(i["obj"].get("avance") or 0) / 100, piso)
+        ocupado += [(piso - dur_de(i) * av(i) / 100, piso)
                     for i in pendientes if not i["obj"].get("hecha")
-                    and int(i["obj"].get("avance") or 0) > 0]   # lo hecho de lo que está a medias
+                    and av(i) > 0]   # lo hecho de lo que está a medias
         t_ = piso
         for it in reversed(sorted(sin_hora, key=lambda i: rango.get(i["key"], 999))):
             d_ = dur_de(it)
@@ -4646,7 +4659,7 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
             listos = pendientes
         if piso is not None:
             ya = [i for i in listos if i["obj"].get("hecha")]
-            a_medias = [i for i in listos if int(i["obj"].get("avance") or 0) > 0]
+            a_medias = [i for i in listos if av(i) > 0]
             if ya:
                 listos = ya            # lo hecho ya pasó: va antes de ahora
             elif a_medias and cursor_antes is not None:
@@ -4755,15 +4768,18 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
         else:
             ini_setup = max([cursor] + [f["fin"] for f in despues])
             ini_tarea = ini_setup + su
-            if cursor_antes is not None and int(x.get("avance") or 0) > 0 and not despues:
+            if cursor_antes is not None and av(it) > 0 and not despues:
                 # a medias: lo hecho queda antes de ahora y lo que falta, después
-                ini_tarea = max(cursor_antes + su, piso - dur * int(x["avance"]) / 100)
+                ini_tarea = max(cursor_antes + su, piso - dur * av(it) / 100)
                 ini_setup = ini_tarea - su
                 cursor_antes = None
         fila = {"key": it["key"], "it": it, "setup": su, "ini_setup": ini_setup, "ini": ini_tarea,
                 "fin_tarea": ini_tarea + dur, "fin": ini_tarea + dur + imp_t, "imprev": imp_t,
                 "dur": dur, "valor": int(x.get("imp") or 2) * int(x.get("urg") or 2),
                 "orden": n_tarea + 1}
+        if it["key"] == ec.get("key") and not x.get("hecha") and piso is not None:
+            fila["en_curso"] = True
+            fila["av_impl"] = av(it)   # avance contando el tiempo que lleva
 
         def proximo_bloque():
             for b in bloques:
@@ -5023,8 +5039,9 @@ def items_plan(app):
     return out
 
 
-def plan_hoy(app):
-    """El plan de hoy calculado igual que en la ventana del plan (aunque esté cerrada)."""
+def plan_hoy(app, en_curso=True):
+    """El plan de hoy calculado igual que en la ventana del plan (aunque esté cerrada).
+    En automático, la tarea en curso cuenta como avance el tiempo que lleva (ver en_curso)."""
     dia = app.diario.get(date.today().isoformat(), {})
     cfgp = json.loads(json.dumps(PLAN_DEF))
     cfgp.update(app.cfg.get("plan") or {})
@@ -5032,9 +5049,39 @@ def plan_hoy(app):
     if cfgp.get("reorg_auto"):
         n_ = datetime.now()
         desde = hhmm(n_.hour * 60 + n_.minute)
+        if en_curso:
+            actualizar_en_curso(app)
+    extra = {"desde": desde}
+    if cfgp.get("reorg_auto") and en_curso and dia.get("en_curso"):
+        extra["en_curso"] = dia["en_curso"]
     orden = dia.get("orden") if isinstance(dia.get("orden"), list) and dia.get("orden") else None
-    return calcular_plan_libre(items_plan(app), dict(cfgp, desde=desde), dia.get("pausas", []),
+    return calcular_plan_libre(items_plan(app), dict(cfgp, **extra), dia.get("pausas", []),
                                orden, dia.get("hitos", []), dia.get("fijas", {}))
+
+
+def actualizar_en_curso(app):
+    """Modo automático: anota qué tarea estás haciendo y desde cuándo (la que el plan pone
+    ahora). Así el tiempo que pasa cuenta como avance y no hace falta ir cargándolo: la tarea
+    no vuelve a empezar desde ahora cada minuto. Cambia cuando la tildás (pasa a la siguiente)."""
+    hoy = date.today().isoformat()
+    dia = app.diario.get(hoy)
+    if dia is None:
+        return
+    ec = dia.get("en_curso")
+    por = {i["key"]: i for i in items_plan(app)}
+    if ec and ec.get("key") in por and not por[ec["key"]]["obj"].get("hecha"):
+        return   # sigue la misma
+    filas, _ = plan_hoy(app, en_curso=False)
+    n = datetime.now()
+    ahora = n.hour * 60 + n.minute
+    cand = next((f for f in filas if not f.get("pausa") and not f["it"]["obj"].get("hecha")
+                 and f["ini_setup"] <= ahora + 0.5 < f["fin"]), None)
+    nuevo = {"key": cand["it"]["key"], "ini": hhmm(ahora)} if cand else None
+    if nuevo != ec:
+        if nuevo:
+            dia["en_curso"] = nuevo
+        else:
+            dia.pop("en_curso", None)
 
 
 class PlanVentana:
@@ -5109,6 +5156,8 @@ class PlanVentana:
         self.v_auto = tk.BooleanVar(value=bool(a.cfg["plan"].get("reorg_auto")))
 
         def auto():
+            if not self.v_auto.get():
+                self.guardar_en_curso()
             a.cfg["plan"]["reorg_auto"] = self.v_auto.get()
             if not self.v_auto.get():   # al apagarlo queda reorganizado en este minuto
                 self.reorganizar()
@@ -5589,10 +5638,24 @@ class PlanVentana:
             return
         self.top.after(60000, self.cada_minuto)
 
+    def guardar_en_curso(self):
+        """Al dejar el automático: lo que lleva la tarea en curso queda como su avance."""
+        dia = self.app.diario.get(date.today().isoformat(), {})
+        ec = dia.pop("en_curso", None)
+        if not ec:
+            return
+        f = next((f for f in getattr(self, "filas", []) if not f.get("pausa")
+                  and f["it"]["key"] == ec.get("key") and f.get("av_impl")), None)
+        if f and not f["it"]["obj"].get("hecha"):
+            pct = int(f["av_impl"])
+            if pct > int(f["it"]["obj"].get("avance") or 0):
+                f["it"]["obj"]["avance"] = pct
+
     def reorganizar(self, quitar=False):
         """Lo que no está hecho pasa a empezar desde ahora (✕: vuelve al plan desde el arranque)."""
         dia = self.app.diario.setdefault(date.today().isoformat(), {"items": []})
         if self.cfgp.get("reorg_auto"):   # con automático, el botón lo deja fijo en este minuto
+            self.guardar_en_curso()
             self.app.cfg["plan"]["reorg_auto"] = False
             self.v_auto.set(False)
             self.app.guardar_config()
@@ -6091,8 +6154,7 @@ class PlanVentana:
         if self.cfgp.get("reorg_auto"):   # automático: siempre desde este minuto
             n_ = datetime.now()
             desde = hhmm(n_.hour * 60 + n_.minute)
-        filas, info = calcular_plan_libre(items, dict(self.cfgp, desde=desde), self.pausas(),
-                                          orden, self.hitos(), self.fijas_t())
+        filas, info = plan_hoy(self.app)
         if self.lbl_imp is not None:   # total de imprevistos, arriba al lado del %
             self.lbl_imp.configure(text=f"%  = {fmt_min(info['imprev'])}")
         if self.cfgp.get("reorg_auto"):
@@ -6321,7 +6383,10 @@ class PlanVentana:
                 if k not in hecho_min:
                     total = sum(g["dur"] for g in filas if not g.get("pausa")
                                 and g["it"]["key"] == k)
-                    hecho_min[k] = total * int(f["it"]["obj"].get("avance") or 0) / 100
+                    pct = max([float(f["it"]["obj"].get("avance") or 0)]
+                              + [g.get("av_impl", 0) for g in filas
+                                 if not g.get("pausa") and g["it"]["key"] == k])
+                    hecho_min[k] = total * pct / 100
         # vencida: parte de la barra ya quedó atrás de ahora y no está hecha (⚠ y rayado)
         n_v = datetime.now()
         ahora_v = n_v.hour * 60 + n_v.minute
@@ -6471,7 +6536,10 @@ class PlanVentana:
             # barras: setup · tarea · imprevistos
             if f["setup"]:
                 c.create_oval(X(f["ini_setup"]), yc - 5, X(f["ini"]), yc + 5, outline="#888888")
-            av = int(x.get("avance") or 0)
+            av_impl = max([0] + [g.get("av_impl", 0) for g in filas
+                                 if not g.get("pausa") and g["it"]["key"] == it["key"]])
+            en_curso = av_impl > int(x.get("avance") or 0) and not hecha
+            av = int(round(max(float(x.get("avance") or 0), av_impl)))
             if hecha or not av:
                 c.create_rectangle(X(f["ini"]), yc - 8, X(f["fin_tarea"]), yc + 8,
                                    outline=colr, fill=colr if not hecha else BG3)
@@ -6491,7 +6559,8 @@ class PlanVentana:
                     c.create_rectangle(X(f["ini"]), yc - 8, X(f["ini"] + listo), yc + 8,
                                        outline=colr, fill=colr)
                 # en cada parte (si está partida, también en la primera)
-                c.create_text(X(f["fin"]) + 34, yc, anchor="w", text=f"{av}%",
+                c.create_text(X(f["fin"]) + 34, yc, anchor="w",
+                              text=("▶ " if en_curso else "") + f"{av}%",   # ▶ = en curso
                               fill=colr, font=(FUENTE, 8, "bold"))
             # lo que ya tendría que haber pasado y no está hecho: rayado oscuro encima
             desde_v = f["ini"] + (listo if av and not hecha and listo > 0 else 0)
