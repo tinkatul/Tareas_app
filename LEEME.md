@@ -87,6 +87,7 @@ Botón **▦** de la barra (o clic derecho en la barra → Plan del día). Abre 
   - **Arrastrá el borde derecho** para cambiar la **duración** (de a 1/4 h; con Shift, de a 5 min).
 - **Fijar el comienzo sin arrastrar**: clic derecho en la barra → **Fijar el comienzo a las HH:MM** (la hora que tiene ahora), o doble clic → **Empieza a las** para poner otra hora.
 - **Soltar todos los horarios fijos**: clic derecho en una barra del Gantt → **Soltar TODOS los horarios fijos** (si hay más de uno): todas vuelven a horario automático y se van las marquitas blancas y los ⚠ de "se corrió".
+- **Preparación del plan** se muestra solo mientras el plan no está reorganizado: si reorganizaste después del arranque, ya pasó y no aparece (el Gantt arranca en lo primero que hay).
 - **Antes del Arranque**: si reorganizás desde ahora y el Arranque es más tarde (por ejemplo, quedó el de otro día), lo pendiente empieza ahora igual. Y una barra que arrastrás antes del Arranque, si es lo primero, queda a esa hora.
 - **Terminaste algo antes de tiempo**: si tildás (o ponés 100 %) una tarea cuyo horario todavía no llegó, pasa arriba de todo, antes de ahora (terminando a la hora en que la tildaste), y lo que falta se reorganiza desde ahora: no ocupa su lugar viejo ni demora a las demás. Las hechas muestran **100%**.
 - **Avance (%)**: clic derecho sobre una tarea del plan → **Avance** → 10 %, 25 %, 50 %… En el Gantt la barra se llena hasta ese punto (lo que falta queda más apagado) y al lado dice el porcentaje; en las fichas aparece una barrita abajo. 100 % la marca como hecha.

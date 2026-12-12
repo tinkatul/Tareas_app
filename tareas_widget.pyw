@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-07 v85"
+VERSION = "2026-12-12 v86"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -4903,6 +4903,11 @@ def calcular_plan(items, cfg_plan, pausas=(), orden=None, hitos=(), fijas_t=None
             "espontaneas": sum(f["dur"] for f in filas if f.get("pausa")
                                and f["it"]["obj"].get("clase") == "espontanea"),
             "n": len({f["it"]["key"] for f in tareas_f})}
+    if piso is not None and piso >= inicio + prep:
+        # reorganizado después del arranque: la preparación ya pasó; no se muestra y el
+        # Gantt empieza en lo primero que hay (lo hecho, o ahora)
+        info["prep"] = 0
+        info["inicio"] = min([piso] + [f["ini_setup"] for f in filas])
     return filas, info
 
 
