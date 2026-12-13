@@ -153,6 +153,9 @@ En ⚙ → Mail. Para Gmail:
 - La contraseña queda guardada en texto plano en `tareas_config.json`. Por eso conviene una contraseña de aplicación: la podés revocar cuando quieras.
 
 ## Google Calendar (opcional)
+
+Si se corta internet un rato (wifi, VPN, la PC que se despierta), no aparece ningún cartel: arriba dice "GCal: sin conexión, reintenta" y vuelve a probar sola a los 2 minutos.
+
 1. Instalá las librerías:
    ```
    pip install google-api-python-client google-auth-oauthlib

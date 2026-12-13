@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-12 v86"
+VERSION = "2026-12-13 v87"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -128,6 +128,18 @@ CONFIG_DEF = {
 # ==========================================================
 # UTILIDADES
 # ==========================================================
+def es_error_de_red(txt):
+    """Cortes de conexión momentáneos (wifi, VPN, la PC que se despierta): se reintenta
+    solo, sin carteles."""
+    t = str(txt or "").lower()
+    return any(p in t for p in (
+        "sslerror", "ssleof", "eof occurred", "connectionerror", "connection aborted",
+        "connection reset", "max retries", "timed out", "timeout", "nameresolution",
+        "getaddrinfo", "temporary failure", "remotedisconnected", "servernotfound",
+        "unable to find the server", "network is unreachable", "winerror 10054",
+        "winerror 10060", "winerror 10065", "winerror 11001", "proxyerror"))
+
+
 def log_error(texto):
     try:
         with open(LOG, "a", encoding="utf-8") as f:
@@ -4126,6 +4138,8 @@ class App:
         threading.Thread(target=tarea, daemon=True).start()
 
     def fin_tasks(self, res_tasks, err_tasks):
+        if err_tasks and es_error_de_red(err_tasks):
+            return   # sin conexión: se reintenta en la próxima sincronización
         if err_tasks:
             if err_tasks != getattr(self, "tasks_ultimo_error", None):
                 self.tasks_ultimo_error = err_tasks
@@ -4176,6 +4190,12 @@ class App:
                 self.diario[k]["gcal_firma"] = d.get("gcal_firma")
         if getattr(self, "gcal_pendiente", False):
             self.root.after(500, self.sync_gcal)
+        if error and es_error_de_red(error):
+            # sin conexión un rato: no molesta con un cartel, lo vuelve a intentar solo
+            self.gcal_estado = f"GCal: sin conexión ({datetime.now():%H:%M}), reintenta"
+            self.render()
+            self.root.after(120000, self.sync_gcal)
+            return
         if error:
             self.gcal_estado = "GCal: error"
             self.render()
