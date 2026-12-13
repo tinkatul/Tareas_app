@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-13 v87"
+VERSION = "2026-12-13 v88"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -140,12 +140,52 @@ def es_error_de_red(txt):
         "winerror 10060", "winerror 10065", "winerror 11001", "proxyerror"))
 
 
+_LOG_ULTIMOS = {}
+
+
 def log_error(texto):
+    """Anota en tareas_error.log. El mismo error repetido se anota una vez por hora (antes un
+    error de Drive se anotaba cada minuto) y si el archivo pasa de 2 MB se empieza otro."""
+    lineas = [l for l in str(texto).strip().splitlines() if l.strip()]
+    clave = (lineas[0][:60] if lineas else "") + "|" + (lineas[-1][:200] if lineas else "")
+    ahora = _reloj.time()
+    if ahora - _LOG_ULTIMOS.get(clave, 0) < 3600:
+        return
+    _LOG_ULTIMOS[clave] = ahora
+    try:
+        if os.path.exists(LOG) and os.path.getsize(LOG) > 2_000_000:
+            os.replace(LOG, LOG + ".viejo")
+    except OSError:
+        pass
     try:
         with open(LOG, "a", encoding="utf-8") as f:
             f.write(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {texto}\n")
     except OSError:
         pass
+
+
+def explicar_error_google(txt):
+    """Explicación (en criollo) de los errores de Google que hay que arreglar a mano, o None."""
+    t = str(txt or "")
+    if "invalid_grant" in t or "expired or revoked" in t:
+        return ("Se venció la autorización de Google.\n\n"
+                "Arreglo: ⚙ → Conectar / autorizar (tildá todas las casillas).\n\n"
+                "Si se vence cada 7 días es porque la app de Google Cloud está en modo "
+                "«Prueba» (Testing). Para que no se venza más: en console.cloud.google.com → "
+                "APIs y servicios → Pantalla de consentimiento de OAuth (o «Google Auth "
+                "Platform» → Público) → «Publicar app» (pasar a producción), y después "
+                "Conectar / autorizar de nuevo. Al autorizar va a decir que la app no está "
+                "verificada: «Configuración avanzada» → «Ir a …».")
+    m = re.search(r"(Google \w+(?: \w+)? API) has not been used in project (\d+)", t)
+    if m or "accessNotConfigured" in t or "SERVICE_DISABLED" in t:
+        api = m.group(1) if m else "API de Google"
+        enlace = re.search(r"https://console\.developers\.google\.com/apis/api/\S+?project=\d+", t)
+        return (f"Falta habilitar la {api} en tu proyecto de Google Cloud.\n\n"
+                + (f"Entrá a:\n{enlace.group(0)}\ny tocá «Habilitar».\n\n" if enlace else
+                   "Entrá a console.cloud.google.com → APIs y servicios → Biblioteca, buscala "
+                   "y tocá «Habilitar».\n\n")
+                + "Después de unos minutos se sincroniza sola.")
+    return None
 
 
 def leer_json(path, defecto):
@@ -1716,6 +1756,8 @@ class App:
             return
         if not os.path.exists(GCAL_TOKEN) or not self.turno_google(forzar):
             return
+        if not forzar and _reloj.time() < getattr(self, "_drive_pausa", 0):
+            return   # error que hay que arreglar a mano: no insiste cada minuto
         self._drive_ocupado = True
 
         def bajar():
@@ -1724,7 +1766,12 @@ class App:
                 self.cola.put(lambda: self.fusionar_drive(remoto, fid, mt))
             except Exception as ex:
                 self._drive_ocupado = False
-                self.drive_estado = f"Drive: error ({ex})"
+                expl = explicar_error_google(ex)
+                if expl:   # hay que hacer algo a mano: se vuelve a probar en 30 min
+                    self._drive_pausa = _reloj.time() + 1800
+                    self.drive_estado = "Drive: " + expl.split("\n")[0]
+                else:
+                    self.drive_estado = f"Drive: error ({ex})"
                 log_error("Drive (bajar): " + traceback.format_exc())
         threading.Thread(target=bajar, daemon=True).start()
 
@@ -4145,7 +4192,7 @@ class App:
                 self.tasks_ultimo_error = err_tasks
                 messagebox.showerror("Google Tasks",
                                      "No se pudo sincronizar la lista del día con Google Tasks:\n\n"
-                                     + err_tasks[:600] +
+                                     + (explicar_error_google(err_tasks) or err_tasks[:600]) +
                                      "\n\nSi dice 'has not been used' o 'disabled': habilitá la\n"
                                      "Google Tasks API en Google Cloud.\n"
                                      "Si dice 'permiso': ⚙ → Conectar / autorizar.",
@@ -4197,13 +4244,15 @@ class App:
             self.root.after(120000, self.sync_gcal)
             return
         if error:
-            self.gcal_estado = "GCal: error"
+            expl = explicar_error_google(error)
+            self.gcal_estado = ("GCal: hay que volver a autorizar (⚙)" if expl and
+                                "autorización" in expl else "GCal: error")
             self.render()
             if error != getattr(self, "gcal_ultimo_error", None):
                 self.gcal_ultimo_error = error
                 messagebox.showerror("Google Calendar",
-                                     "No se pudo sincronizar:\n\n" + error[:800] +
-                                     "\n\n(el detalle completo está en tareas_error.log)",
+                                     "No se pudo sincronizar:\n\n" + (expl or error[:800] +
+                                     "\n\n(el detalle completo está en tareas_error.log)"),
                                      parent=self.win)
             return
         self.gcal_ultimo_error = None

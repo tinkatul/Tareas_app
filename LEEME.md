@@ -154,6 +154,10 @@ En ⚙ → Mail. Para Gmail:
 
 ## Google Calendar (opcional)
 
+Si Google dice **"se venció la autorización"** (invalid_grant): ⚙ → Conectar / autorizar. Si te pasa cada 7 días, es porque la app de Google Cloud está en modo **Prueba**: en console.cloud.google.com → Pantalla de consentimiento de OAuth (o Google Auth Platform → Público) → **Publicar app**, y autorizá de nuevo (va a decir "app no verificada": Configuración avanzada → Ir a…). Si dice que falta habilitar una API (Drive, Calendar, Tasks), el cartel trae el enlace para habilitarla.
+
+El archivo **tareas_error.log** anota cada error repetido una sola vez por hora, y cuando pasa de 2 MB lo renombra a .viejo y empieza otro.
+
 Si se corta internet un rato (wifi, VPN, la PC que se despierta), no aparece ningún cartel: arriba dice "GCal: sin conexión, reintenta" y vuelve a probar sola a los 2 minutos.
 
 1. Instalá las librerías:
