@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-13 v88"
+VERSION = "2026-12-20 v89"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -480,6 +480,11 @@ def cat_por_color(color_id, categorias):
     g = rgb(GCOLORES[color_id][1])
     dist = [sum((a - b) ** 2 for a, b in zip(g, rgb(c["color"]))) for c in categorias]
     return dist.index(min(dist))
+
+
+def solo_lectura(ev):
+    """Eventos que Google no deja modificar (cumpleaños, los que crea Gmail, etc.)."""
+    return ev.get("eventType", "default") not in ("default", None)
 
 
 def firma_remota(ev):
@@ -1014,6 +1019,12 @@ class GoogleCal:
                     # evento de Google: cambiar solo título y fecha, respetando la duración
                     actual = por_ev.get(ev_id) or svc.events().get(calendarId=cal,
                                                                      eventId=ev_id).execute()
+                    if solo_lectura(actual):
+                        # cumpleaños, eventos de Gmail, etc.: Google no deja tocarlos
+                        t["gcal_firma"] = firma
+                        reg(f"'{t['texto']}': es un evento de tipo '{actual.get('eventType')}', "
+                            "Google no deja cambiarlo; el cambio queda solo en el widget")
+                        continue
                     cuerpo = {"summary": resumen}
                     _, dt_g, _ = leer_evento(actual)
                     if dt_g != dt:
@@ -1040,6 +1051,10 @@ class GoogleCal:
             except Exception as e:
                 if ev_id and ("404" in str(e) or "410" in str(e)):
                     t["_borrar"] = True  # el evento ya no existe en Google
+                elif ev_id and "eventTypeRestriction" in str(e):
+                    t["gcal_firma"] = firma  # Google no deja cambiar este tipo de evento
+                    reg(f"'{t['texto']}': Google no deja cambiar este evento; "
+                        "el cambio queda solo en el widget")
                 else:
                     raise
 
