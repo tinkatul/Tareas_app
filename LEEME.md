@@ -156,6 +156,8 @@ En ⚙ → Mail. Para Gmail:
 
 Si Google dice **"se venció la autorización"** (invalid_grant): ⚙ → Conectar / autorizar. Si te pasa cada 7 días, es porque la app de Google Cloud está en modo **Prueba**: en console.cloud.google.com → Pantalla de consentimiento de OAuth (o Google Auth Platform → Público) → **Publicar app**, y autorizá de nuevo (va a decir "app no verificada": Configuración avanzada → Ir a…). Si dice que falta habilitar una API (Drive, Calendar, Tasks), el cartel trae el enlace para habilitarla.
 
+El **⟳** al lado del nombre indica que la tarea está en Google Calendar. Al **eliminar** un evento que se repite en Google te pregunta: **esta y todas las siguientes** (corta la serie en Google; las fechas pasadas quedan), **solo esta fecha**, o **sacarla del widget** (en Google queda igual y no se trae más). Siempre hay **Cancelar**.
+
 Los **cumpleaños** y los eventos que crea Gmail (vuelos, reservas) Google no deja modificarlos: si los tildás o los cambiás en el widget, el cambio queda solo en el widget y no sale ningún error.
 
 El archivo **tareas_error.log** anota cada error repetido una sola vez por hora, y cuando pasa de 2 MB lo renombra a .viejo y empieza otro.

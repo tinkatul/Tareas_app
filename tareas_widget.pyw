@@ -36,7 +36,7 @@ import re
 import random
 import queue
 from email.message import EmailMessage
-from datetime import datetime, date, time, timedelta
+from datetime import datetime, date, time, timedelta, timezone
 
 try:
     import winsound
@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-20 v89"
+VERSION = "2026-12-21 v90"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -1086,7 +1086,7 @@ class GoogleCal:
                 continue
             if serie and serie in propias:  # repetición de una serie creada por el widget
                 continue
-            if ev["id"] in ignorados:
+            if ev["id"] in ignorados or (serie and serie in ignorados):
                 continue
             titulo, dt, hecho = leer_evento(ev)
             if not dt:
@@ -1120,6 +1120,45 @@ class GoogleCal:
             nuevas.append(nueva)
             reg(f"Importado de Google: '{titulo}' {de_dt(dt)}")
         return nuevas
+
+    def cortar_serie(self, svc, cal, serie, desde):
+        """Termina un evento repetido de Google justo antes de 'desde' (esta y las
+        siguientes se borran; las anteriores quedan). Si 'desde' es la primera, la borra toda."""
+        try:
+            ev = svc.events().get(calendarId=cal, eventId=serie).execute()
+        except Exception as e:
+            if "404" in str(e) or "410" in str(e):
+                return
+            raise
+        if solo_lectura(ev) or ev.get("status") == "cancelled":
+            return
+        dt = a_dt(desde)
+        ini = ev.get("start", {})
+        try:
+            if "date" in ini:
+                primera = date.fromisoformat(ini["date"])
+                if not dt or dt.date() <= primera:
+                    raise LookupError
+                hasta = (dt.date() - timedelta(days=1)).strftime("%Y%m%d")
+            else:
+                primera = datetime.fromisoformat(ini["dateTime"].replace("Z", "+00:00"))
+                if not dt or dt.astimezone() <= primera:
+                    raise LookupError
+                hasta = (dt.astimezone(timezone.utc) - timedelta(seconds=1)).strftime("%Y%m%dT%H%M%SZ")
+        except LookupError:
+            svc.events().delete(calendarId=cal, eventId=serie).execute()
+            self.registro.append(f"widget → Google: se borra la serie '{ev.get('summary', '')}'")
+            return
+        reglas = []
+        for r in ev.get("recurrence", []):
+            if r.startswith("RRULE:"):
+                partes = [x for x in r[6:].split(";")
+                          if x and not x.startswith(("UNTIL=", "COUNT="))]
+                r = "RRULE:" + ";".join(partes + ["UNTIL=" + hasta])
+            reglas.append(r)
+        svc.events().patch(calendarId=cal, eventId=serie, body={"recurrence": reglas}).execute()
+        self.registro.append(f"widget → Google: la serie '{ev.get('summary', '')}' "
+                             f"termina antes del {dt:%d/%m}")
 
     def sincronizar_dias(self, dias, cfg_gcal):
         """Un evento de día completo por día con la lista diaria en la descripción."""
@@ -1954,18 +1993,64 @@ class App:
             self.tareas.remove(sig)
 
     def eliminar(self, t, preguntar=True):
+        if (preguntar and t.get("origen") == "gcal" and t.get("gcal_serie")
+                and t.get("gcal_id") and self.cfg["gcal"]["activo"]):
+            return self.dialogo_eliminar_serie(t)
         if t.get("gcal_id") and self.cfg["gcal"]["activo"]:
             if t.get("origen") != "gcal":
                 self.borradas_gcal.append(t["gcal_id"])
-            elif preguntar and messagebox.askyesno("Google Calendar",
-                                     f"¿Borrar también \"{t['texto']}\" de Google Calendar?\n\n"
-                                     "Sí: se borra el evento (si se repite, solo esta vez).\n"
-                                     "No: solo se saca del widget.", parent=self.win):
-                self.borradas_gcal.append(t["gcal_id"])
             else:
-                self.gcal_ignorados.append(t["gcal_id"])
+                r = messagebox.askyesnocancel(
+                    "Google Calendar", f"¿Borrar también \"{t['texto']}\" de Google Calendar?\n\n"
+                    "Sí: se borra el evento.\nNo: solo se saca del widget.\n"
+                    "Cancelar: no se borra nada.", parent=self.win) if preguntar else False
+                if r is None:
+                    return
+                if r:
+                    self.borradas_gcal.append(t["gcal_id"])
+                else:
+                    self.gcal_ignorados.append(t["gcal_id"])
         self.tareas.remove(t)
         self.cambio()
+
+    def dialogo_eliminar_serie(self, t):
+        """Evento repetido de Google: esta fecha, esta y las siguientes, o solo del widget."""
+        d = self.dialogo("Eliminar evento repetido")
+        tk.Label(d, text=f"\"{t['texto']}\" se repite en Google Calendar.\n¿Qué querés borrar?",
+                 bg=BG, fg="white", font=(FUENTE, 10), justify="left").pack(anchor="w", pady=(0, 10))
+        serie = t["gcal_serie"]
+
+        def de_la_serie():
+            return [x for x in self.tareas if x.get("gcal_serie") == serie and not x.get("hecha")]
+
+        def toda():
+            self.borradas_gcal.append(f"serie:{serie}@{t.get('vence') or ''}")
+            self.gcal_ignorados.append(serie)
+            for x in de_la_serie():
+                self.tareas.remove(x)
+            fin()
+
+        def esta():
+            self.borradas_gcal.append(t["gcal_id"])
+            self.tareas.remove(t)
+            fin()
+
+        def widget():
+            self.gcal_ignorados.append(serie)   # no se trae más; en Google queda igual
+            for x in de_la_serie():
+                self.tareas.remove(x)
+            fin()
+
+        def fin():
+            d.destroy()
+            self.cambio()
+
+        for txt, cmd, col in (("Esta y todas las siguientes (también en Google)", toda, "#7a2a2a"),
+                              ("Solo esta fecha (también en Google)", esta, BG3),
+                              ("Sacarla del widget (en Google queda igual)", widget, BG3),
+                              ("Cancelar", d.destroy, BG2)):
+            self.boton(d, txt, cmd, bg=col, tam=9).pack(fill="x", pady=2, ipady=3)
+        return d
 
     def posponer(self, t, delta):
         base = max(a_dt(t.get("vence")) or datetime.now(), datetime.now())
@@ -4168,15 +4253,28 @@ class App:
 
         def tarea():
             try:
+                hechos_borrar = []
                 if borrar:
                     svc = self.gcal.conectar()
+                    self.gcal.registro = []
                     for ev_id in borrar:
                         try:
-                            svc.events().delete(calendarId=cfg_g["calendario"],
-                                                eventId=ev_id).execute()
-                        except Exception:
-                            pass
+                            if ev_id.startswith("serie:"):   # "serie:<id>@<desde>"
+                                serie, _, desde = ev_id[6:].partition("@")
+                                self.gcal.cortar_serie(svc, cfg_g["calendario"] or "primary",
+                                                       serie, desde)
+                            else:
+                                svc.events().delete(calendarId=cfg_g["calendario"],
+                                                    eventId=ev_id).execute()
+                        except Exception as ex:
+                            if ev_id.startswith("serie:"):
+                                if es_error_de_red(str(ex)):
+                                    self.borradas_gcal.append(ev_id)   # reintentar después
+                                else:
+                                    log_error("GCal (cortar serie): " + traceback.format_exc())
+                    hechos_borrar = list(self.gcal.registro)
                 nuevas = self.gcal.sincronizar(copia, cfg_g, cats, ignorados)
+                self.gcal.registro[:0] = hechos_borrar
                 res_tasks, err_tasks = None, None
                 if usar_tasks:
                     try:
