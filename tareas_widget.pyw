@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-21 v91"
+VERSION = "2026-12-21 v92"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -2130,6 +2130,7 @@ class App:
 
     def render(self):
         """Redibuja el widget sin sacarte de lo que estás escribiendo."""
+        self.ocultar_tip()
         foco = None
         try:
             w = self.win.focus_get()
@@ -2260,6 +2261,7 @@ class App:
         bn = self.boton_notas(fila, t)
         due = tk.Label(fila, text=vtxt, bg=BG, fg=vcol, font=(FUENTE, 8))
         due.pack(side="right", anchor="n", pady=3)
+        bc = self.campanita(fila, t)
         corriendo = self.timer_de_tarea(t["id"])
         if corriendo or t.get("tiempo_seg", 0) >= 60:
             ttxt = "⏱ ▶" if corriendo else f"⏱ {fmt_dur(t['tiempo_seg'])}"
@@ -2276,9 +2278,55 @@ class App:
             w.bind("<Double-Button-1>", lambda e: self.dialogo_tarea(t))
             w.bind("<Button-3>", lambda e: self.menu_tarea(e, t))
             w.bind("<Enter>", lambda e: [x.configure(bg="#1a1a1a") for x in (fila, txt, due, chk, bn)
-                                         + ([bp] if bp else [])])
+                                         + ([bp] if bp else []) + ([bc] if bc else [])])
             w.bind("<Leave>", lambda e: [x.configure(bg=BG) for x in (fila, txt, due, chk, bn)
-                                         + ([bp] if bp else [])])
+                                         + ([bp] if bp else []) + ([bc] if bc else [])])
+
+    def campanita(self, fila, t):
+        """🔔 junto a la fecha con los avisos que faltan; al pasar el mouse dice cuándo."""
+        dt = a_dt(t.get("vence"))
+        avs = avisos_de(t)
+        if t.get("hecha") or not dt or not avs:
+            return None
+        hechos = set(t.get("avisados") or [])
+        faltan = [m for m in avs if m not in hechos and dt - timedelta(minutes=m) > datetime.now()]
+        col = "#b08a3a" if faltan else "#4a4a4a"
+        b = tk.Label(fila, text="🔔" + (str(len(faltan)) if len(faltan) > 1 else ""), bg=BG,
+                     fg=col, font=(FUENTE, 8), cursor="hand2", padx=1)
+        b.pack(side="right", anchor="n", pady=3)
+        lineas = ["Avisos:"]
+        for m in avs:
+            cuando = dt - timedelta(minutes=m)
+            ya = m in hechos or cuando <= datetime.now()
+            lineas.append(f"{'✓' if ya else '•'} {fmt_anticipo(m)}  ·  "
+                          f"{DIAS[cuando.weekday()]} {cuando:%d/%m %H:%M}"
+                          + ("  (ya pasó)" if ya else ""))
+        lineas.append("(clic para cambiarlos)")
+        b.bind("<Button-1>", lambda e: self.dialogo_tarea(t))
+        b.bind("<Enter>", lambda e: self.mostrar_tip(b, "\n".join(lineas)), add="+")
+        b.bind("<Leave>", lambda e: self.ocultar_tip(), add="+")
+        return b
+
+    def mostrar_tip(self, w, texto):
+        self.ocultar_tip()
+        tip = tk.Toplevel(self.win)
+        tip.overrideredirect(True)
+        tip.attributes("-topmost", True)
+        tk.Label(tip, text=texto, bg="#2a2a2a", fg="white", font=(FUENTE, 9), justify="left",
+                 padx=8, pady=5, relief="solid", bd=1).pack()
+        tip.update_idletasks()
+        x = w.winfo_rootx() + w.winfo_width() - tip.winfo_reqwidth()
+        tip.geometry(f"+{max(0, x)}+{w.winfo_rooty() + w.winfo_height() + 4}")
+        self._tip = tip
+
+    def ocultar_tip(self):
+        tip = getattr(self, "_tip", None)
+        if tip is not None:
+            try:
+                tip.destroy()
+            except tk.TclError:
+                pass
+        self._tip = None
 
     # --- plan del día ---
     def abrir_plan(self):
