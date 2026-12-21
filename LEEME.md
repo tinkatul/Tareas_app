@@ -31,6 +31,7 @@ Las tareas se guardan en `tareas.json`, en la misma carpeta.
 | Plegar o desplegar todas | Clic derecho en la barra → Plegar / Desplegar todas las listas |
 | Más opciones | Clic derecho en la barra o en un título de categoría |
 | Ver los avisos pendientes | Clic en la campanita 🔔 |
+| Sacar las completadas | Solas: cada día nuevo se van las tildadas de días anteriores (⚙ → General, se puede apagar). Todas ya: clic derecho en la barra → **Borrar completadas** |
 
 En ⚙ se cambian los nombres y colores de las 4 categorías.
 

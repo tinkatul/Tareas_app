@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-21 v90"
+VERSION = "2026-12-21 v91"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -99,6 +99,7 @@ CONFIG_DEF = {
     "sonido": True,
     "mostrar_al_avisar": True,
     "ocultar_completadas": False,
+    "limpiar_completadas": True,   # al empezar el día, sacar las tildadas de días anteriores
     "aviso_def": 60,
     "avisos_def": None,
     "icono": "bandeja",      # bandeja | barra | ninguno
@@ -2067,6 +2068,24 @@ class App:
         t["cat"] = cat
         self.cambio()
 
+    def limpiar_completadas_viejas(self):
+        """Saca del widget las tildadas de días anteriores (en Google quedan como están)."""
+        if not self.cfg.get("limpiar_completadas", True):
+            return
+        hoy = date.today().isoformat()
+        if getattr(self, "_limpiado", None) == hoy:
+            return
+        self._limpiado = hoy
+        viejas = [t for t in self.tareas if t.get("hecha")
+                  and (t.get("hecha_hora") or t.get("vence") or hoy)[:10] < hoy]
+        if not viejas:
+            return
+        for t in viejas:
+            if t.get("origen") == "gcal" and t.get("gcal_id"):
+                self.gcal_ignorados.append(t["gcal_id"])   # que no se vuelva a importar
+            self.tareas.remove(t)
+        self.cambio(sync=False)
+
     def borrar_completadas(self):
         hechas = [t for t in self.tareas if t["hecha"]]
         if not hechas or not messagebox.askyesno(
@@ -2810,7 +2829,16 @@ class App:
         chk("Siempre visible (encima de todo)", "topmost", 6, cfg["topmost"])
         chk("Sonido en los avisos", "sonido", 7, cfg["sonido"])
         chk("Mostrar el widget cuando hay un aviso", "mostrar_al_avisar", 8, cfg["mostrar_al_avisar"])
-        chk("Ocultar tareas completadas", "ocultar_completadas", 9, cfg["ocultar_completadas"])
+        f_comp = tk.Frame(d, bg=BG)
+        f_comp.grid(row=9, column=0, columnspan=3, sticky="w")
+        for txt, clave in (("Ocultar tareas completadas", "ocultar_completadas"),
+                           ("Cada día nuevo, sacar las completadas de días anteriores",
+                            "limpiar_completadas")):
+            v = tk.BooleanVar(value=cfg.get(clave, CONFIG_DEF[clave]))
+            tk.Checkbutton(f_comp, text=txt, variable=v, bg=BG, fg="#bbbbbb", selectcolor=BG3,
+                           activebackground=BG, activeforeground="white",
+                           font=(FUENTE, 9)).pack(anchor="w")
+            vars_[clave] = v
         chk("Iniciar con Windows (oculto)", "startup", 10, startup_activo())
 
         titulo("Mail (opcional)", 11)
@@ -2948,7 +2976,8 @@ class App:
                 cats[i]["nombre"] = en.get().strip() or cats[i]["nombre"]
                 cats[i]["google"] = v_google[i].get()
             cfg["categorias"] = cats
-            for k in ("topmost", "sonido", "mostrar_al_avisar", "ocultar_completadas"):
+            for k in ("topmost", "sonido", "mostrar_al_avisar", "ocultar_completadas",
+                      "limpiar_completadas"):
                 cfg[k] = vars_[k].get()
             cfg["email"] = datos_mail()
             g["activo"] = vars_["gcal_activo"].get()
@@ -3429,6 +3458,7 @@ class App:
         if self.asegurar_dia():  # empezó un día nuevo
             self.dia_ver = date.today()
             self.cambio_dia()
+        self.limpiar_completadas_viejas()
         for t in list(self.tareas):
             dt = a_dt(t.get("vence"))
             if t["hecha"] or not dt:
