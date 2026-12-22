@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-22 v93"
+VERSION = "2026-12-22 v94"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -99,7 +99,8 @@ CONFIG_DEF = {
     "sonido": True,
     "mostrar_al_avisar": True,
     "ocultar_completadas": False,
-    "limpiar_completadas": True,   # al empezar el día, sacar las tildadas de días anteriores
+    "limpiar_completadas": True,
+    "dias_vista": 14,              # lo que vence más adelante queda plegado (0 = mostrar todo)   # al empezar el día, sacar las tildadas de días anteriores
     "aviso_def": 60,
     "avisos_def": None,
     "icono": "bandeja",      # bandeja | barra | ninguno
@@ -1263,6 +1264,7 @@ class App:
         self.visible = True
         self.compacto = False
         self.cat_rapida = 0
+        self.lejos_abiertas = set()   # categorías con "más adelante" desplegado
         self.toasts = []
         self.listo = False
         self.ticks = 0
@@ -2237,8 +2239,24 @@ class App:
                 w.bind("<Button-3>", self.menu_general)
             if plegada:
                 continue
+            lejos = self.lejanas(lista)
             for t in sorted(lista, key=self.orden):
-                self.fila(t, cat["color"], ancho_txt)
+                if t not in lejos:
+                    self.fila(t, cat["color"], ancho_txt)
+            if lejos:
+                abierta = ci in self.lejos_abiertas
+                if abierta:
+                    for t in sorted(lejos, key=self.orden):
+                        self.fila(t, cat["color"], ancho_txt)
+                hasta = min(a_dt(t["vence"]) for t in lejos)
+                txt = ("▴ ocultar lo de más adelante" if abierta else
+                       f"▸ +{len(lejos)} más adelante (desde el {hasta:%d/%m})")
+                ml = tk.Label(self.cuerpo, text=txt, bg=BG, fg="#666666", font=(FUENTE, 8),
+                              cursor="hand2", anchor="w")
+                ml.pack(fill="x", padx=(22, 0), pady=(1, 0))
+                ml.bind("<Button-1>", lambda e, ci=ci: self.alternar_lejos(ci))
+                ml.bind("<Enter>", lambda e, w=ml: w.configure(fg="white"))
+                ml.bind("<Leave>", lambda e, w=ml: w.configure(fg="#666666"))
 
         if not dibujado:
             tk.Label(self.cuerpo, text="Sin tareas.  Escribí abajo y Enter.",
@@ -2250,6 +2268,28 @@ class App:
                 pw.dibujar()
             except tk.TclError:
                 self.plan_win = None
+
+    def lejanas(self, lista):
+        """Pendientes que vencen después de los próximos N días (se muestran plegadas)."""
+        try:
+            dias = int(self.cfg.get("dias_vista", 14) or 0)
+        except (TypeError, ValueError):
+            dias = 0
+        if dias <= 0:
+            return []
+        limite = date.today() + timedelta(days=dias)
+        hoy = date.today().isoformat()
+        out = []
+        for t in lista:
+            dt = a_dt(t.get("vence"))
+            if (not t.get("hecha") and dt and dt.date() > limite and t.get("plan") != hoy
+                    and not self.timer_de_tarea(t["id"])):
+                out.append(t)
+        return out
+
+    def alternar_lejos(self, ci):
+        self.lejos_abiertas ^= {ci}
+        self.render()
 
     def fila(self, t, color, ancho_txt):
         hecha = t["hecha"]
@@ -2291,8 +2331,8 @@ class App:
         """🔔 junto a la fecha con los avisos que faltan; al pasar el mouse dice cuándo."""
         dt = a_dt(t.get("vence"))
         avs = avisos_de(t)
-        if t.get("hecha") or not dt or not avs:
-            return None
+        if t.get("hecha") or not dt or not avs or self.estado_vence(t)[2]:
+            return None   # en alerta la fecha ya muestra su campanita
         hechos = set(t.get("avisados") or [])
         faltan = [m for m in avs if m not in hechos and dt - timedelta(minutes=m) > datetime.now()]
         col = "#b08a3a" if faltan else "#4a4a4a"
@@ -2892,6 +2932,14 @@ class App:
                            activebackground=BG, activeforeground="white",
                            font=(FUENTE, 9)).pack(anchor="w")
             vars_[clave] = v
+        f_dv = tk.Frame(f_comp, bg=BG)
+        f_dv.pack(anchor="w", padx=(4, 0), pady=(2, 2))
+        tk.Label(f_dv, text="Mostrar las tareas de los próximos", bg=BG, fg="#bbbbbb",
+                 font=(FUENTE, 9)).pack(side="left")
+        e_dv = self.ent(f_dv, str(cfg.get("dias_vista", 14)), 4)
+        e_dv.pack(side="left", padx=4)
+        tk.Label(f_dv, text="días (0 = todas)", bg=BG, fg="#bbbbbb",
+                 font=(FUENTE, 9)).pack(side="left")
         chk("Iniciar con Windows (oculto)", "startup", 10, startup_activo())
 
         titulo("Mail (opcional)", 11)
@@ -3032,6 +3080,10 @@ class App:
             for k in ("topmost", "sonido", "mostrar_al_avisar", "ocultar_completadas",
                       "limpiar_completadas"):
                 cfg[k] = vars_[k].get()
+            try:
+                cfg["dias_vista"] = max(0, int(e_dv.get().strip() or 0))
+            except ValueError:
+                pass
             cfg["email"] = datos_mail()
             g["activo"] = vars_["gcal_activo"].get()
             g["importar"] = vars_["gcal_importar"].get()

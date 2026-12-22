@@ -31,6 +31,7 @@ Las tareas se guardan en `tareas.json`, en la misma carpeta.
 | Plegar o desplegar todas | Clic derecho en la barra → Plegar / Desplegar todas las listas |
 | Más opciones | Clic derecho en la barra o en un título de categoría |
 | Ver los avisos pendientes | Clic en la campanita 🔔 |
+| Tareas lejanas | Lo que vence después de los próximos 14 días queda plegado al final de cada lista ("▸ +2 más adelante"): clic para verlo. Los días se cambian en ⚙ → General (0 = mostrar todo) |
 | Avisos de una tarea | La 🔔 junto a la fecha (con número si quedan varios). Pasá el mouse para ver cuándo avisa; clic para cambiarlos |
 | Sacar las completadas | Solas: cada día nuevo se van las tildadas de días anteriores (⚙ → General, se puede apagar). Todas ya: clic derecho en la barra → **Borrar completadas** |
 
