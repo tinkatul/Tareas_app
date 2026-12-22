@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-21 v92"
+VERSION = "2026-12-22 v93"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -137,8 +137,13 @@ def es_error_de_red(txt):
         "sslerror", "ssleof", "eof occurred", "connectionerror", "connection aborted",
         "connection reset", "max retries", "timed out", "timeout", "nameresolution",
         "getaddrinfo", "temporary failure", "remotedisconnected", "servernotfound",
-        "unable to find the server", "network is unreachable", "winerror 10054",
-        "winerror 10060", "winerror 10065", "winerror 11001", "proxyerror"))
+        "unable to find the server", "network is unreachable", "proxyerror",
+        "winerror 10050", "winerror 10051", "winerror 10052", "winerror 10053",
+        "winerror 10054", "winerror 10057", "winerror 10058", "winerror 10060",
+        "winerror 10061", "winerror 10064", "winerror 10065", "winerror 11001",
+        "winerror 11002", "winerror 11004", "broken pipe", "brokenpipe", "incompleteread",
+        "connection refused", "se ha anulado una conexión", "se ha forzado la interrupción",
+        "[errno 104]", "[errno 110]", "[errno 111]", "[errno 113]"))
 
 
 _LOG_ULTIMOS = {}
