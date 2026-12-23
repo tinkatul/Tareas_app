@@ -137,6 +137,7 @@ Son las mismas tareas del widget: lo que tildás en el plan se tilda en el widge
 ## Avisos
 - Cada tarea puede tener **varios avisos** antes de vencer, por ejemplo 1 día antes + 2 h antes + 15 min antes. Además siempre avisa cuando vence.
 - En la ventana de la tarea: escribí el anticipo (`30`, `45m`, `2h`, `1h30`, `3d`) y apretá **+ Agregar**, o usá los botones 15m / 1h / 3h / 1d / 1 sem. Con la **×** de cada aviso lo sacás.
+- **Avisos después de vencer:** tocá **antes ⇄** (pasa a **después ⇄**) y agregá, por ejemplo, 5d: si la tarea sigue sin tildar 5 días después de su fecha, te vuelve a avisar. Se ven en color ámbar. (A Google Calendar solo se suben los de antes.)
 - Los avisos que reciben las tareas nuevas se configuran en ⚙ → "Avisos por defecto".
 - El aviso es un mensajito abajo a la derecha con sonido. La barra parpadea con el color de la tarea y el widget aparece aunque esté oculto.
 - Desde el mensajito podés marcarla como hecha o posponerla (+10 min, +1 h, Mañana).

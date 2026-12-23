@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-23 v96"
+VERSION = "2026-12-23 v97"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -431,6 +431,8 @@ def parse_anticipo(txt):
 
 def fmt_anticipo(m):
     m = int(m)
+    if m < 0:   # aviso después del vencimiento
+        return fmt_anticipo(-m).replace(" antes", " después")
     if m % 1440 == 0:
         d = m // 1440
         return f"{d} día{'s' if d > 1 else ''} antes"
@@ -447,7 +449,7 @@ def avisos_de(t):
         lista = t["avisos"]
     else:
         lista = [t["aviso_min"]] if t.get("aviso_min") else []
-    return sorted({int(x) for x in lista if int(x) > 0}, reverse=True)
+    return sorted({int(x) for x in lista if int(x) != 0}, reverse=True)   # negativos = después
 
 
 def reset_avisos(t):
@@ -1011,7 +1013,7 @@ class GoogleCal:
                         "start": {"dateTime": dt.astimezone().isoformat()},
                         "end": {"dateTime": (dt + timedelta(minutes=30)).astimezone().isoformat()},
                         "reminders": {"useDefault": False, "overrides": [
-                            {"method": "popup", "minutes": m} for m in (avisos_de(t) or [0])[:5]]},
+                            {"method": "popup", "minutes": m} for m in ([m for m in avisos_de(t) if m > 0] or [0])[:5]]},
                         "extendedProperties": {"private": {"tareas_widget": str(t["id"])}},
                     }
                     if t.get("repetir") and not t.get("hecha"):
@@ -1905,7 +1907,7 @@ class App:
         lista = self.cfg.get("avisos_def")
         if lista is None:
             lista = [self.cfg.get("aviso_def", 60)]
-        return sorted({int(x) for x in lista if int(x) > 0}, reverse=True)
+        return sorted({int(x) for x in lista if int(x) != 0}, reverse=True)   # negativos = después
 
     def agregar(self, texto, cat, dt, avisos=None, email=False, extra=None):
         if avisos is None:
@@ -2118,7 +2120,7 @@ class App:
         ahora = datetime.now()
         diff = (dt - ahora).total_seconds()
         avs = avisos_de(t)
-        alerta = ahora >= dt - timedelta(minutes=avs[0] if avs else 0)
+        alerta = ahora >= dt - timedelta(minutes=max(avs[0], 0) if avs else 0)
         hhmm = dt.strftime("%H:%M")
         if diff < 0:
             return f"{self.BELL} vencida {humanizar(diff)}", ROJO, True
@@ -2758,19 +2760,28 @@ class App:
                 tk.Label(chips, text="solo al vencer", bg=BG, fg=GRIS,
                          font=(FUENTE, 9)).pack(side="left")
             for m in avisos:
-                ch = tk.Frame(chips, bg="#3a3150")
+                fondo = "#5a4320" if m < 0 else "#3a3150"   # los de "después", ámbar
+                ch = tk.Frame(chips, bg=fondo)
                 ch.pack(side="left", padx=(0, 4), pady=2)
-                tk.Label(ch, text=f"{self.BELL} {fmt_anticipo(m)}", bg="#3a3150", fg="white",
+                tk.Label(ch, text=f"{self.BELL} {fmt_anticipo(m)}", bg=fondo, fg="white",
                          font=(FUENTE, 9), padx=6).pack(side="left")
-                x = tk.Label(ch, text="×", bg="#3a3150", fg="#ff9999", font=(FUENTE, 9, "bold"),
+                x = tk.Label(ch, text="×", bg=fondo, fg="#ff9999", font=(FUENTE, 9, "bold"),
                              padx=4, cursor="hand2")
                 x.pack(side="left")
                 x.bind("<Button-1>", lambda e, m=m: (avisos.remove(m), pintar()))
 
+        sentido = [1]   # 1 = antes de vencer · -1 = después
+
         def sumar(m):
-            if m > 0 and m not in avisos:
+            m = abs(m) * sentido[0]
+            if m != 0 and m not in avisos:
                 avisos.append(m)
             pintar()
+
+        def cambiar_sentido(e=None):
+            sentido[0] *= -1
+            b_sent.configure(text="después ⇄" if sentido[0] < 0 else "antes ⇄",
+                             bg="#7a5a1a" if sentido[0] < 0 else BG3)
 
         def sumar_txt(e=None):
             try:
@@ -2783,6 +2794,10 @@ class App:
             sumar(m)
             return "break"
 
+        b_sent = tk.Label(fila, text="antes ⇄", bg=BG3, fg="white", font=(FUENTE, 8, "bold"),
+                          padx=6, cursor="hand2")
+        b_sent.pack(side="left", padx=(0, 4), ipady=2)
+        b_sent.bind("<Button-1>", cambiar_sentido)
         e_av = self.ent(fila, "", 7)
         e_av.pack(side="left", ipady=2)
         e_av.bind("<Return>", sumar_txt)
@@ -3689,8 +3704,17 @@ class App:
             if ahora >= dt:
                 if not t.get("avisado_vencida"):
                     t["avisado_vencida"] = True
-                    t["avisados"] = avisos_de(t)
+                    t["avisados"] = hechos = ([m for m in hechos if m < 0]
+                                              + [m for m in avisos_de(t) if m > 0])
                     self.notificar(t, "¡VENCIDA!")
+                    hubo = True
+                # avisos de "X después" (sigue sin tildar)
+                despues = [m for m in avisos_de(t)
+                           if m < 0 and m not in hechos and ahora >= dt - timedelta(minutes=m)]
+                if despues:
+                    hechos.extend(despues)
+                    self.notificar(t, f"Venció hace {humanizar((dt - ahora).total_seconds())} "
+                                      "y sigue pendiente")
                     hubo = True
                 continue
             # anticipos que ya pasaron y no se avisaron (si se juntan varios, un solo aviso)
