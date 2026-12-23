@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-23 v95"
+VERSION = "2026-12-23 v96"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -80,6 +80,8 @@ INICIO_MIN = "--min" in sys.argv
 BG = "#111111"
 BG2 = "#1c1c1c"
 BG3 = "#262626"
+CAT_HABITUALES = 99          # lista aparte (no es una categoría: cada tarea conserva la suya)
+COLOR_HABITUALES = "#8fb3ff"
 GRIS = "#777777"
 DIV = "#555555"
 ROJO = "#ff5c5c"
@@ -100,6 +102,7 @@ CONFIG_DEF = {
     "mostrar_al_avisar": True,
     "ocultar_completadas": False,
     "limpiar_completadas": True,
+    "lista_habituales": True,      # las que se repiten van a su propia lista "HABITUALES"
     "dias_vista": 14,              # lo que vence más adelante queda plegado (0 = mostrar todo)   # al empezar el día, sacar las tildadas de días anteriores
     "aviso_def": 60,
     "avisos_def": None,
@@ -2202,8 +2205,14 @@ class App:
         ancho_txt = self.cfg["w"] - 150
         self.render_diario(ancho_txt)
         dibujado = True  # la sección HOY siempre va arriba: línea antes de la 1ª categoría
-        for ci, cat in enumerate(cats):
-            lista = [t for t in self.tareas if t.get("cat", 0) == ci]
+        habituales = [t for t in self.tareas if self.es_habitual(t)]
+        secciones = [(ci, cat, [t for t in self.tareas if t.get("cat", 0) == ci
+                                and not (habituales and t in habituales)])
+                     for ci, cat in enumerate(cats)]
+        if habituales:   # las que se repiten van juntas en su propia lista
+            secciones.append((CAT_HABITUALES, {"nombre": "Habituales", "color": COLOR_HABITUALES},
+                              habituales))
+        for ci, cat, lista in secciones:
             if self.cfg["ocultar_completadas"]:
                 lista = [t for t in lista if not t["hecha"]]
             if not lista:
@@ -2242,12 +2251,12 @@ class App:
             lejos = self.lejanas(lista)
             for t in sorted(lista, key=self.orden):
                 if t not in lejos:
-                    self.fila(t, cat["color"], ancho_txt)
+                    self.fila(t, self.color_de(t), ancho_txt)
             if lejos:
                 abierta = ci in self.lejos_abiertas
                 if abierta:
                     for t in sorted(lejos, key=self.orden):
-                        self.fila(t, cat["color"], ancho_txt)
+                        self.fila(t, self.color_de(t), ancho_txt)
                 hasta = min(a_dt(t["vence"]) for t in lejos)
                 txt = ("▴ ocultar lo de más adelante" if abierta else
                        f"▸ +{len(lejos)} más adelante (desde el {hasta:%d/%m})")
@@ -2268,6 +2277,17 @@ class App:
                 pw.dibujar()
             except tk.TclError:
                 self.plan_win = None
+
+    def es_habitual(self, t):
+        """Tareas que se repiten (del widget o eventos repetidos de Google)."""
+        if not self.cfg.get("lista_habituales", True):
+            return False
+        return bool(t.get("repetir") or t.get("rep_sig") or t.get("gcal_serie"))
+
+    def color_de(self, t):
+        cats = self.cfg["categorias"]
+        ci = t.get("cat", 0)
+        return cats[ci]["color"] if 0 <= ci < len(cats) else GRIS
 
     def lejanas(self, lista):
         """Pendientes que vencen después de los próximos N días (se muestran plegadas)."""
@@ -2590,7 +2610,8 @@ class App:
         self.render()
 
     def plegar_todo(self, plegar):
-        self.cfg["cats_colapsadas"] = list(range(len(self.cfg["categorias"]))) if plegar else []
+        self.cfg["cats_colapsadas"] = (list(range(len(self.cfg["categorias"]))) + [CAT_HABITUALES]
+                                       if plegar else [])
         self.cfg["diario_colapsado"] = plegar
         self.guardar_config()
         self.render()
@@ -3017,7 +3038,9 @@ class App:
         f_comp.grid(row=9, column=0, columnspan=3, sticky="w")
         for txt, clave in (("Ocultar tareas completadas", "ocultar_completadas"),
                            ("Cada día nuevo, sacar las completadas de días anteriores",
-                            "limpiar_completadas")):
+                            "limpiar_completadas"),
+                           ("Las que se repiten, en su propia lista (HABITUALES)",
+                            "lista_habituales")):
             v = tk.BooleanVar(value=cfg.get(clave, CONFIG_DEF[clave]))
             tk.Checkbutton(f_comp, text=txt, variable=v, bg=BG, fg="#bbbbbb", selectcolor=BG3,
                            activebackground=BG, activeforeground="white",
@@ -3169,7 +3192,7 @@ class App:
                 cats[i]["google"] = v_google[i].get()
             cfg["categorias"] = cats
             for k in ("topmost", "sonido", "mostrar_al_avisar", "ocultar_completadas",
-                      "limpiar_completadas"):
+                      "limpiar_completadas", "lista_habituales"):
                 cfg[k] = vars_[k].get()
             try:
                 cfg["dias_vista"] = max(0, int(e_dv.get().strip() or 0))

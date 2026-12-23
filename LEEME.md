@@ -32,6 +32,7 @@ Las tareas se guardan en `tareas.json`, en la misma carpeta.
 | Más opciones | Clic derecho en la barra o en un título de categoría |
 | Ver los avisos pendientes | Clic en la campanita 🔔 |
 | Elegir la fecha | En la ventana de la tarea, clic en el campo de la fecha o en 📅: se abre un almanaque (‹ › o la rueda para cambiar de mes). También se puede escribir |
+| Tareas que se repiten | Van juntas en la lista **HABITUALES** (las tuyas con ↻ y los eventos repetidos de Google). Cada una conserva su color de categoría. Se apaga en ⚙ → General |
 | Tareas lejanas | Lo que vence después de los próximos 14 días queda plegado al final de cada lista ("▸ +2 más adelante"): clic para verlo. Los días se cambian en ⚙ → General (0 = mostrar todo) |
 | Avisos de una tarea | La 🔔 junto a la fecha (con número si quedan varios). Pasá el mouse para ver cuándo avisa; clic para cambiarlos |
 | Sacar las completadas | Solas: cada día nuevo se van las tildadas de días anteriores (⚙ → General, se puede apagar). Todas ya: clic derecho en la barra → **Borrar completadas** |
