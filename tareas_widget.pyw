@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-22 v94"
+VERSION = "2026-12-23 v95"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -2626,6 +2626,91 @@ class App:
             e.widget, (tk.Entry, tk.Text)) else d.focus_force(), add="+")
         return d
 
+    def calendario(self, d, entrada, alternar=False, boton=None):
+        """Almanaque desplegable debajo de 'entrada'; un clic en un día la completa."""
+        viejo = getattr(d, "_cal", None)
+        if viejo is not None and viejo.winfo_exists():
+            if alternar:
+                viejo.destroy()
+            return
+        try:
+            elegido = parse_fecha(entrada.get(), "00:00")
+        except ValueError:
+            elegido = None
+        elegido = elegido.date() if elegido else None
+        mes = [(elegido or date.today()).replace(day=1)]
+        top = tk.Toplevel(d, bg="#444444", padx=1, pady=1)
+        top.overrideredirect(True)
+        top.attributes("-topmost", True)
+        d._cal = top
+        caja = tk.Frame(top, bg=BG2, padx=6, pady=6)
+        caja.pack()
+        nombres = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
+                   "septiembre", "octubre", "noviembre", "diciembre"]
+
+        def mover(n):
+            m = mes[0].month - 1 + n
+            mes[0] = date(mes[0].year + m // 12, m % 12 + 1, 1)
+            pintar()
+
+        def elegir(dia):
+            entrada.delete(0, "end")
+            entrada.insert(0, dia.strftime("%d/%m/%Y"))
+            top.destroy()
+            entrada.focus_set()
+
+        def pintar():
+            for w in caja.winfo_children():
+                w.destroy()
+            cab = tk.Frame(caja, bg=BG2)
+            cab.grid(row=0, column=0, columnspan=7, sticky="ew", pady=(0, 4))
+            for txt, n, lado in (("‹", -1, "left"), ("›", 1, "right")):
+                b = tk.Label(cab, text=txt, bg=BG2, fg="white", font=(FUENTE, 12, "bold"),
+                             cursor="hand2", padx=6)
+                b.pack(side=lado)
+                b.bind("<Button-1>", lambda e, n=n: mover(n))
+            tk.Label(cab, text=f"{nombres[mes[0].month - 1]} {mes[0].year}", bg=BG2, fg="white",
+                     font=(FUENTE, 9, "bold")).pack(side="left", expand=True)
+            for i, n in enumerate("LMMJVSD"):
+                tk.Label(caja, text=n, bg=BG2, fg=GRIS, font=(FUENTE, 8), width=3).grid(
+                    row=1, column=i)
+            dia = mes[0] - timedelta(days=mes[0].weekday())
+            hoy = date.today()
+            for fila in range(6):
+                for col in range(7):
+                    otro_mes = dia.month != mes[0].month
+                    sel = dia == elegido
+                    fondo = "#2f6f8f" if sel else (BG3 if dia == hoy else BG2)
+                    color = "#555555" if otro_mes else ("white" if not dia < hoy else "#888888")
+                    b = tk.Label(caja, text=str(dia.day), bg=fondo, fg=color, width=3,
+                                 font=(FUENTE, 9, "bold" if dia == hoy else "normal"),
+                                 cursor="hand2", pady=2)
+                    b.grid(row=fila + 2, column=col, padx=1, pady=1)
+                    b.bind("<Button-1>", lambda e, x=dia: elegir(x))
+                    b.bind("<Enter>", lambda e, w=b: w.configure(bg="#3a3a3a"))
+                    b.bind("<Leave>", lambda e, w=b, f=fondo: w.configure(bg=f))
+                    dia += timedelta(days=1)
+            atajos = tk.Frame(caja, bg=BG2)
+            atajos.grid(row=8, column=0, columnspan=7, pady=(4, 0))
+            for txt, delta in (("Hoy", 0), ("Mañana", 1), ("+1 sem", 7)):
+                b = tk.Label(atajos, text=txt, bg=BG3, fg="white", font=(FUENTE, 8), padx=6,
+                             cursor="hand2")
+                b.pack(side="left", padx=2)
+                b.bind("<Button-1>", lambda e, n=delta: elegir(hoy + timedelta(days=n)))
+        pintar()
+        top.update_idletasks()
+        top.geometry(f"+{entrada.winfo_rootx()}+{entrada.winfo_rooty() + entrada.winfo_height() + 2}")
+        top.bind("<Escape>", lambda e: top.destroy())
+        top.bind("<MouseWheel>", lambda e: mover(-1 if e.delta > 0 else 1))
+
+        def afuera(e):   # clic en otro lado del diálogo: se cierra
+            if top.winfo_exists() and e.widget not in (entrada, boton):
+                top.destroy()
+        d.bind("<Button-1>", afuera, add="+")
+        entrada.bind("<Key>", lambda e: top.destroy() if top.winfo_exists()
+                      and e.keysym != "Escape" else None, add="+")
+        d.bind("<Escape>", lambda e: (top.destroy() if top.winfo_exists() else d.destroy()))
+
     def lbl(self, padre, txt):
         return tk.Label(padre, text=txt, bg=BG, fg="#bbbbbb", font=(FUENTE, 9), anchor="w")
 
@@ -2725,8 +2810,14 @@ class App:
         ff.grid(row=5, column=0, columnspan=2, sticky="w")
         e_f = self.ent(ff, dt.strftime("%d/%m/%Y") if dt else "", 14)
         e_f.pack(side="left", ipady=3)
+        b_cal = tk.Label(ff, text="📅", bg=BG3, fg="white", font=(FUENTE, 10), cursor="hand2",
+                         padx=5)
+        b_cal.pack(side="left", padx=(2, 0), ipady=2)
         e_h = self.ent(ff, dt.strftime("%H:%M") if dt else "09:00", 6)
         e_h.pack(side="left", padx=6, ipady=3)
+        # clic en la fecha (o en 📅): calendario para elegir el día; igual se puede escribir
+        e_f.bind("<Button-1>", lambda e: self.calendario(d, e_f), add="+")
+        b_cal.bind("<Button-1>", lambda e: self.calendario(d, e_f, alternar=True, boton=b_cal))
 
         fr = tk.Frame(d, bg=BG)
         fr.grid(row=6, column=0, columnspan=2, sticky="w", pady=(4, 8))
