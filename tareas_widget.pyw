@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-25 v98"
+VERSION = "2026-12-25 v99"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -75,11 +75,20 @@ CLAVES_LOCALES = ("x", "y", "w", "timer_estado", "timer_ultimo", "diario_colapsa
                   "cats_colapsadas", "ajustes_alto", "plan_geo", "plan_vista",
                   "alarma_pos")
 PUERTO_INSTANCIA = 47631
+# de dónde se baja la versión nueva (solo se lee; el repositorio es público)
+URL_ACTUALIZAR = "https://raw.githubusercontent.com/tinkatul/Tareas_app/main/"
+
+
+def numero_version(v):
+    """'2026-12-25 v98' -> 98 (0 si no se entiende)."""
+    m = re.search(r"v(\d+)", str(v or ""))
+    return int(m.group(1)) if m else 0
 INICIO_MIN = "--min" in sys.argv
 
 BG = "#111111"
 BG2 = "#1c1c1c"
 BG3 = "#262626"
+VERDE_ACT = "#7fe08a"
 CAT_HABITUALES = 99          # lista aparte (no es una categoría: cada tarea conserva la suya)
 COLOR_HABITUALES = "#8fb3ff"
 GRIS = "#777777"
@@ -1514,6 +1523,94 @@ class App:
         self.titulo.configure(text="▸ TAREAS" if self.compacto else "▾ TAREAS")
         self.render()
 
+    def buscar_actualizacion(self, avisar=False):
+        """Baja del GitHub la última versión; si es más nueva, ofrece instalarla."""
+        if getattr(self, "_buscando_act", False):
+            return
+        self._buscando_act = True
+
+        def bajar():
+            import urllib.request
+            try:
+                req = urllib.request.Request(URL_ACTUALIZAR + "tareas_widget.pyw" +
+                                             f"?t={int(_reloj.time())}",
+                                             headers={"User-Agent": "TareasWidget",
+                                                      "Cache-Control": "no-cache"})
+                with urllib.request.urlopen(req, timeout=25) as r:
+                    datos = r.read()
+                texto = datos.decode("utf-8")
+                m = re.search(r'^VERSION = "([^"]+)"', texto, re.M)
+                if not m:
+                    raise ValueError("el archivo bajado no parece el widget")
+                compile(texto, "tareas_widget.pyw", "exec")   # que no esté cortado
+                res = (m.group(1), datos, None)
+            except Exception as ex:
+                res = (None, None, str(ex))
+            self.cola.put(lambda: self.fin_buscar_actualizacion(*res, avisar=avisar))
+        threading.Thread(target=bajar, daemon=True).start()
+
+    def fin_buscar_actualizacion(self, version, datos, error, avisar=False):
+        self._buscando_act = False
+        if error:
+            if avisar:
+                messagebox.showerror("Actualizar", "No se pudo revisar el GitHub:\n\n" + error[:300]
+                                     + "\n\n(¿hay internet? probá de nuevo en un rato)",
+                                     parent=self.win)
+            return
+        if numero_version(version) <= numero_version(VERSION):
+            self.version_nueva = None
+            if avisar:
+                messagebox.showinfo("Actualizar", f"Ya tenés la última versión ({VERSION}).",
+                                    parent=self.win)
+            return
+        self.version_nueva = version
+        if not avisar:
+            return   # se ofrece en el menú: "⬆ Actualizar a la …"
+        if not messagebox.askyesno("Actualizar",
+                                   f"Hay una versión nueva: {version}\n(tenés la {VERSION})\n\n"
+                                   "¿Instalarla ahora? El widget se cierra y se abre solo.\n"
+                                   "La versión actual queda guardada como\n"
+                                   "tareas_widget.anterior.pyw por las dudas.", parent=self.win):
+            return
+        aqui = os.path.abspath(__file__)
+        carpeta = os.path.dirname(aqui)
+        try:
+            with open(aqui, "rb") as f:
+                actual = f.read()
+            with open(os.path.join(carpeta, "tareas_widget.anterior.pyw"), "wb") as f:
+                f.write(actual)
+            tmp = aqui + ".nuevo"
+            with open(tmp, "wb") as f:
+                f.write(datos)
+            os.replace(tmp, aqui)
+        except OSError as ex:
+            messagebox.showerror("Actualizar", f"No se pudo guardar la versión nueva:\n\n{ex}",
+                                 parent=self.win)
+            return
+
+        def leeme():   # el instructivo también, si se puede (no es indispensable)
+            import urllib.request
+            try:
+                with urllib.request.urlopen(URL_ACTUALIZAR + "LEEME.md", timeout=20) as r:
+                    txt = r.read()
+                with open(os.path.join(carpeta, "LEEME.md"), "wb") as f:
+                    f.write(txt)
+            except Exception:
+                pass
+        leeme()
+        self.guardar_config()
+        self.guardar_tareas()
+        import subprocess
+        exe = sys.executable
+        if exe.lower().endswith("python.exe"):
+            exe = exe[:-10] + "pythonw.exe"
+        try:
+            subprocess.Popen([exe, aqui, "--actualizado"], cwd=carpeta,
+                             creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+        except OSError as ex:
+            messagebox.showinfo("Actualizar", f"Quedó instalada la {version}.\n"
+                                f"Cerrá el widget y abrilo de nuevo.\n\n({ex})", parent=self.win)
+
     def salir(self):
         if not messagebox.askyesno("Tareas", "¿Cerrar el widget?\n\n"
                                    "Mientras esté cerrado no habrá avisos.\n"
@@ -2567,6 +2664,10 @@ class App:
     def menu_general(self, e):
         m = self.menu()
         m.add_command(label=f"Tareas Widget  ·  versión {VERSION}", state="disabled")
+        nueva = getattr(self, "version_nueva", None)
+        m.add_command(label=(f"⬆ Actualizar a la {nueva}" if nueva else "Buscar actualización…"),
+                      foreground=VERDE_ACT if nueva else None,
+                      command=lambda: self.buscar_actualizacion(avisar=True))
         m.add_separator()
         m.add_command(label="Nueva tarea…", command=lambda: self.dialogo_tarea())
         m.add_command(label="▦ Plan del día (fichas / Gantt)…", command=self.abrir_plan)
@@ -3737,6 +3838,8 @@ class App:
         if self.cfg["gcal"]["activo"]:
             if self.ticks % max(1, int(self.cfg["gcal"]["minutos"]) * 4) == 0:
                 self.sync_gcal()
+        if self.ticks % 1440 == 20:   # a los 5 min de abrir y después cada 6 h, en silencio
+            self.buscar_actualizacion()
         self.root.after(15000, self.revisar)
 
     def sonar(self):
@@ -7936,7 +8039,8 @@ def main():
             r = tk.Tk()
             r.withdraw()
             if otra:
-                cerrar = messagebox.askyesno(
+                # "--actualizado": lo abrió "Buscar actualización", reemplaza a la vieja sin preguntar
+                cerrar = "--actualizado" in sys.argv or messagebox.askyesno(
                     "Tareas Widget", f"Está abierta la versión {otra}.\n\n"
                     f"¿Cerrarla y abrir esta ({VERSION})?")
                 r.destroy()

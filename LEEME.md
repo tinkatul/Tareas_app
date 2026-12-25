@@ -14,6 +14,9 @@ Lista de tareas flotante, con el mismo estilo que el monitor de Abaqus.
 
 Las tareas se guardan en `tareas.json`, en la misma carpeta.
 
+
+**Actualizar:** clic derecho en la barra → **Buscar actualización…** Baja la última versión del GitHub, guarda la actual como `tareas_widget.anterior.pyw` y se reinicia sola. El widget también se fija solo cada 6 horas: si hay una nueva, el menú dice **⬆ Actualizar a la …**. Solo lee el archivo del programa; no sube nada ni toca tus datos.
+
 ## Uso
 | Acción | Cómo |
 |---|---|
