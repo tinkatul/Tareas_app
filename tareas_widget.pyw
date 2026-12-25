@@ -59,7 +59,7 @@ LOG = os.path.join(BASE, "tareas_error.log")
 GCAL_CRED = os.path.join(BASE, "credentials.json")
 GCAL_TOKEN = os.path.join(BASE, "token.json")
 APP = "TareasWidget"
-VERSION = "2026-12-23 v97"
+VERSION = "2026-12-25 v98"
 SYNC_LOG = os.path.join(BASE, "tareas_sync.log")
 # varias computadoras con la misma carpeta (OneDrive)
 PC = (os.environ.get("COMPUTERNAME") or socket.gethostname() or "pc").strip()
@@ -2188,10 +2188,11 @@ class App:
 
         self.campana.configure(text=f"{self.BELL} {len(alertas)}" if alertas else self.BELL,
                                fg=NARANJA if alertas else GRIS)
+        n_pend = sum(1 for t in pend if not self.es_habitual(t))   # sin contar las habituales
         if self.bandeja:
-            self.bandeja.title = f"Tareas · {len(pend)} pendientes" + (
+            self.bandeja.title = f"Tareas · {n_pend} pendientes" + (
                 f" · {len(alertas)} avisos" if alertas else "")
-        self.resumen.configure(text=f"{len(pend)} pendientes" +
+        self.resumen.configure(text=f"{n_pend} pendientes" +
                                (f"  ·  {self.gcal_estado}" if self.gcal_estado else ""))
 
         if self.compacto:
